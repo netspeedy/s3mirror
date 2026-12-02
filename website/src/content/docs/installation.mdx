@@ -17,13 +17,12 @@ from the same tag.
 The easiest route on macOS and Linux:
 
 ```bash
-brew tap netspeedy/s3mirror
-brew install s3mirror
+brew install netspeedy/tap/s3mirror
 ```
 
 :::note
-Recent Homebrew may refuse a new third-party tap until you trust it. If the install is refused,
-run `brew trust netspeedy/s3mirror` once, then `brew install s3mirror` again.
+On recent Homebrew, new third-party taps require explicit trust. If installation is refused, run
+`brew trust netspeedy/tap` once, then install again.
 :::
 
 The formula installs the script and its packages into their own virtual environment on Homebrew's

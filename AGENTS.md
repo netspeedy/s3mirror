@@ -8,9 +8,9 @@
   output, and `main()` ties them together.
 - Its runtime dependencies are `boto3`, `urllib3` and `PyYAML`, listed unpinned
   in `requirements.txt`. Don't add another lightly: the Dockerfile installs
-  `requirements.txt`, but the Homebrew formula in `netspeedy/homebrew-s3mirror`
-  installs a fixed list of packages by name, so a new dependency has to be added
-  there too or the Homebrew install breaks.
+  `requirements.txt`, but the Homebrew formula, `Formula/s3mirror.rb` in
+  `netspeedy/homebrew-tap`, installs a fixed list of packages by name, so a new
+  dependency has to be added there too or the Homebrew install breaks.
 - Keep first-party automation, packaging and release assets at the root, under
   `.github/`, `scripts/` and `website/`. The Dockerfile copies only
   `requirements.txt` and `s3mirror.py` into the image.
@@ -28,8 +28,7 @@
   `build_parser()`, so keep every flag registered there.
 - The mark, the README banner, the social cards and the site's icons all come
   from `scripts/readme/build_readme_hero.py` via `make readme-hero`. Change the
-  generator, not the generated files. The tap, `netspeedy/homebrew-s3mirror`,
-  carries a copy of the generator, so change both.
+  generator, not the generated files.
 - Each sidebar group has its own colour and icon, and each header tab owns
   some of the groups and shows only those in its sidebar. Both are in
   `website/src/lib/sections.ts`, matched to the sidebar in

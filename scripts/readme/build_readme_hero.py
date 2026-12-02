@@ -13,15 +13,13 @@ one multipart upload among them, and a ping wherever an object lands.
 
 Edit the copy, layout or timing here and run `make readme-hero` rather than editing the
 generated SVG. The same run writes the social cards and, when there's a website/, the site's
-mark and icons. netspeedy/homebrew-s3mirror shows the same banner, built from a copy of this
-script in its .github/scripts, so copy changes there too. The headline is positioned from
-measured advances (see ADVANCE); if you change its words, measure them again with
-measure_headline.py. Inter and JetBrains Mono (SIL Open Font License 1.1) are the Google
-Fonts builds, kept on assets.netspeedy.io and pinned by checksum in FAMILIES. They're
-subset here to the characters the finished SVG renders and embedded, so the hero renders
-the same on every platform, and because fontTools is pinned too, a rebuild gives the same
-bytes. It runs under `uv run`, which installs that fontTools, and the first run needs
-network access to download the fonts.
+mark and icons. The headline is positioned from measured advances (see ADVANCE); if you
+change its words, measure them again with measure_headline.py. Inter and JetBrains Mono (SIL
+Open Font License 1.1) are the Google Fonts builds, kept on assets.netspeedy.io and pinned
+by checksum in FAMILIES. They're subset here to the characters the finished SVG renders and
+embedded, so the hero renders the same on every platform, and because fontTools is pinned
+too, a rebuild gives the same bytes. It runs under `uv run`, which installs that fontTools,
+and the first run needs network access to download the fonts.
 """
 
 from __future__ import annotations

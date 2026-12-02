@@ -2,7 +2,7 @@
 import { Code, TabItem, Tabs } from "@astrojs/starlight/components";
 import { links, release } from "../lib/site";
 
-const brew = "brew tap netspeedy/s3mirror\nbrew install s3mirror";
+const brew = "brew install netspeedy/tap/s3mirror";
 const image = `${links.image}:${release.tagged ? release.version : "latest"}`;
 const docker = `docker pull ${image}
 docker run --rm ${image} --version`;
@@ -17,8 +17,8 @@ python -m pip install -r requirements.txt`;
   <TabItem label="Homebrew">
     <Code lang="bash" code={brew} />
     <p class="ns-note">
-      macOS and Linux. If Homebrew refuses the new third-party tap, run
-      <code>brew trust netspeedy/s3mirror</code> once, then install again.
+      macOS and Linux. On recent Homebrew, new third-party taps require explicit trust. If installation is
+      refused, run <code>brew trust netspeedy/tap</code> once, then install again.
     </p>
   </TabItem>
   <TabItem label="Container">
