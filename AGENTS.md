@@ -50,10 +50,11 @@
   When the first release of a new line (`vX.Y.0`) is published, GitHub Release
   rebuilds the outgoing line from git with `SITE_ARCHIVE=vX.Y`, from the commit
   `scripts/release/docs-archive-commit.sh` picks, and attaches it to that
-  line's last release; Deploy Pages Site publishes it under `/s3mirror/vX.Y/`.
-  Keep page links root-relative (`/s3mirror/...`): archived builds rewrite them
-  into their own line. `website/README.md` has the details and the steps to
-  rebuild an archive by hand.
+  line's last release as `s3mirror-docs-vX.Y.tar.gz`; Deploy Pages Site
+  publishes it under `/s3mirror/vX.Y/`. Keep page links root-relative
+  (`/s3mirror/...`): archived builds rewrite them into their own line. v1.0 is
+  the first line with an archive. A line whose commit predates versioned docs,
+  or whose last release has no GitHub release, is skipped.
 - Keep the website out of `.github/`. Dependabot stopped being able to open npm
   pull requests for manifests under `.github/` in June 2026 (its create-PR call
   is rejected as "invalid or unauthorized changes"), which is why it lives at
@@ -104,8 +105,8 @@
 - Serve the site with live reload while editing pages with `make website-dev`.
   When Astro detects an agent it starts the server in the background and returns,
   so stop it afterwards with `cd website && npx astro dev stop`.
-  `website/README.md` summarises the folder, its targets and how it's published;
-  keep it in step when any of those change.
+  `website/README.md` summarises the folder and its targets; keep it in step
+  when either changes.
 - Rebuild the banner, social cards and site icons with `make readme-hero`. It
   runs the generator with `uv`, renders with headless Chrome or Chromium (set
   `CHROME` if it isn't found), and needs network access the first time to fetch
@@ -166,13 +167,32 @@
   they're green.
 - Container Image and Publish Homebrew Formula only publish stable tags that
   are on `main` and match `s3mirror.py --version`.
-- Deploy Pages Site runs on pushes to `main`, published releases and completed
-  GitHub Release runs. GitHub Release creates releases with `GITHUB_TOKEN`,
-  which doesn't start release-event workflows, so the `workflow_run` trigger is
-  what puts a new version on the site. The docs archive jobs are in GitHub
-  Release for the same reason: the archive is attached before the run
-  completes. A failed archive build is reported in the run's summary and
-  doesn't fail the release.
+- Deploy Pages Site runs on pushes to `main`, published releases, completed
+  GitHub Release runs and by hand. GitHub Release creates releases with
+  `GITHUB_TOKEN`, which doesn't start release-event workflows, so the
+  `workflow_run` trigger is what puts a new version on the site. The docs
+  archive jobs are in GitHub Release for the same reason: the archive is
+  attached before the run completes.
+- Deploy Pages Site passes the latest release and the archived lines to the
+  build in `SITE_METADATA_FILE` (the lines as `docs_versions`, which the build
+  writes to the root's `versions.json`), unpacks the archives into
+  `website/dist` and runs `make website-check` over the result before
+  deploying.
+- A failed archive build is reported in GitHub Release's summary, leaves the
+  line unpublished and doesn't fail the release. To build one by hand, check
+  out the commit `docs-archive-commit.sh` picks and build it with the line set.
+  The docs-archive job in `github-release.yml` shows how it writes the
+  `SITE_METADATA_FILE` the pages read their release from:
+  ```bash
+  git checkout "$(bash scripts/release/docs-archive-commit.sh v1.0.4 v1.1.0)"
+  SITE_ARCHIVE=v1.0 make website-build
+  SITE_ARCHIVE=v1.0 make website-check
+  tar -C website/dist -czf s3mirror-docs-v1.0.tar.gz .
+  gh release upload v1.0.4 s3mirror-docs-v1.0.tar.gz --clobber
+  ```
+- Workflows that build the site set up Node 22 with `check-latest`, because the
+  Node 22 a runner has cached can be older than Astro's minimum (`engines` in
+  `website/package.json`).
 
 ## Testing Expectations
 
@@ -204,10 +224,12 @@
   bash scripts/release/next-release.sh
   bash scripts/release/automated-only.sh "$(git describe --tags --abbrev=0)" HEAD
   ```
-- If you change the docs archive, rehearse it in a scratch clone with a
-  local-only tag for the next line, as `website/README.md` describes, and run
-  `make website-check` on both the archive and the latest build with the
-  archive unpacked into it. Never push a rehearsal tag.
+- If you change the docs archive, rehearse it in a disposable clone. Tag `HEAD`
+  there with the next line's first version (`git tag v1.1.0`) and run by hand
+  what the docs-archive job and Deploy Pages Site do: the archive build and its
+  check, then the latest build with `docs_versions` in its metadata, the
+  archive unpacked into `website/dist/v1.0/`, and `make website-check` over the
+  result. Never push a rehearsal tag.
 
 ## Commit & PR Rules
 
