@@ -110,7 +110,8 @@
   runs the generator with `uv`, renders with headless Chrome or Chromium (set
   `CHROME` if it isn't found), and needs network access the first time to fetch
   the pinned fonts. With unchanged copy every output should come out
-  byte-identical.
+  byte-identical. If you change the headline's words, measure them again with
+  `uv run scripts/readme/measure_headline.py` and update `ADVANCE` to match.
 
 ## Python Style & Quality Rules
 
