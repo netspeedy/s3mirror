@@ -17,7 +17,7 @@ export const links = {
   repo: "https://github.com/netspeedy/s3mirror",
   releases: "https://github.com/netspeedy/s3mirror/releases",
   issues: "https://github.com/netspeedy/s3mirror/issues",
-  homebrew: "https://github.com/netspeedy/homebrew-s3mirror",
+  homebrew: "https://github.com/netspeedy/homebrew-tap",
   container: "https://github.com/netspeedy/s3mirror/pkgs/container/s3mirror",
   source: "https://github.com/netspeedy/s3mirror/blob/main/s3mirror.py",
   siteUrl: "https://netspeedy.github.io/s3mirror/",

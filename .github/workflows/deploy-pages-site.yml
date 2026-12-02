@@ -131,7 +131,7 @@ jobs:
             --arg github_repository "${GITHUB_REPOSITORY}" \
             --arg github_url "https://github.com/${GITHUB_REPOSITORY}" \
             --arg release_url "https://github.com/${GITHUB_REPOSITORY}/releases" \
-            --arg homebrew_url "https://github.com/${{ github.repository_owner }}/homebrew-${{ github.event.repository.name }}" \
+            --arg homebrew_url "https://github.com/${{ github.repository_owner }}/homebrew-tap" \
             --arg container_url "https://github.com/${GITHUB_REPOSITORY}/pkgs/container/${{ github.event.repository.name }}" \
             --arg release_commit "${{ steps.latest.outputs.commit }}" \
             --argjson latest_release "${latest_release_json}" \
