@@ -112,6 +112,9 @@
   the pinned fonts. With unchanged copy every output should come out
   byte-identical. If you change the headline's words, measure them again with
   `uv run scripts/readme/measure_headline.py` and update `ADVANCE` to match.
+  GitHub has no API for social previews, so when
+  `assets/s3mirror-social-card.png` changes, the owner uploads it by hand in the
+  repository settings.
 
 ## Python Style & Quality Rules
 
@@ -149,7 +152,8 @@
   - A person releases their own change by bumping `__version__` in the pull
     request.
   - The tag push publishes the GHCR image, the Homebrew formula and the GitHub
-    release (`github-release.yml`).
+    release (`github-release.yml`), with notes generated from the pull requests
+    since the last release.
 - `feat:`, `fix:`, `perf:`, `revert:`, `build:`, `deps:`, `packaging:` and
   `release:` commits, and breaking changes, are release-bearing
   (`scripts/release/next-release.sh` decides); `docs:`, `ci:`, `chore:` and
@@ -157,6 +161,9 @@
   author's noreply email, not by name. Dependabot titles Python and base-image
   updates `deps:`, so they release themselves, while Actions updates are `ci:`
   and website updates `chore:`.
+- Dependabot checks the Python packages, the base image, the Actions and the
+  website every week, and Dependabot Merge merges its pull requests once
+  they're green.
 - Container Image and Publish Homebrew Formula only publish stable tags that
   are on `main` and match `s3mirror.py --version`.
 - Deploy Pages Site runs on pushes to `main`, published releases and completed

@@ -353,8 +353,8 @@ risk is still there.
 
 ## Development
 
-Install the runtime and development dependencies, then run the same checks the
-Lint workflow runs on every pull request:
+Install the runtime and development dependencies, then run the checks a pull
+request has to pass:
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -370,44 +370,18 @@ The tests in `tests/test_mirror.py` run s3mirror against two moto S3 servers on
 localhost, one for each side, so you don't need network access or credentials to
 run them.
 
-The Lint workflow runs the Python checks on 3.11 to 3.14, smoke-tests the
-container, and builds and checks the website too. Pushes to `main` get black and
-isort applied automatically. Dependabot looks at the Python packages, the Docker
-base image, the Actions and the website every week, and its pull requests merge
-themselves once they're green.
-
-Releases follow `__version__` in `s3mirror.py`. To release a change of your own,
-bump it in the pull request. Once that's on `main`, Automated Release tags
-`v<__version__>`, and the tag publishes the container image, the formula in
-[netspeedy/homebrew-tap](https://github.com/netspeedy/homebrew-tap) and the GitHub
-release, with notes from the pull requests since the last one.
-
-Updates from Dependabot, Renovate and this repository's own workflows release
-themselves. When every release-bearing commit since the last tag (`feat:`, `fix:`,
-`deps:`, `build:` and the like) came from one of them, Automated Release bumps
-`__version__` itself and then tags the new version. Dependabot titles Python and
-base-image updates `deps:`, so those ship on their own, while Actions updates are
-`ci:` and website updates `chore:`, which don't release.
-
 The [docs site](https://netspeedy.github.io/s3mirror/) is built with Astro and
-Starlight from `website/`, and its [README](website/README.md) covers the `make
-website-*` targets and how the site is published. The docs are versioned by release
-line: when a new minor or major ships, GitHub Release archives the outgoing line's
-docs, and the site serves them under `/s3mirror/vX.Y/`. If you change a flag, a config
-key, a log line or what gets deleted, update the matching pages in the same change.
-`tests/test_docs.py` fails until the CLI reference page lists exactly the flags the
-parser accepts. [AGENTS.md](AGENTS.md) has the repository's conventions in full.
+Starlight from `website/`, and a pull request has to build it and pass `make
+website-check` as well. Its [README](website/README.md) covers the `make website-*`
+targets. The pages describe the latest release line; older lines' docs stay up
+under `/s3mirror/vX.Y/`. If you change a flag, a config key, a log line or what gets
+deleted, update the matching pages in the same change. `tests/test_docs.py` fails
+until the CLI reference page lists exactly the flags the parser accepts.
 
 Contributions are welcome. Checksum-aware change detection, mirroring metadata,
 tags or storage class, and notes on particular providers would all be useful. Keep
 pull requests focused, run the checks above, and say plainly if a change affects
 deletion, safety or compatibility.
-
-The banner, the social card, and the website's share card, mark and icons all come
-from `scripts/readme/build_readme_hero.py`. Change them there and run `make
-readme-hero` to rebuild the lot; you'll need `uv` and Chrome or Chromium. GitHub
-has no API for social previews, so the social card is uploaded by hand in the
-repository settings.
 
 ## License
 
