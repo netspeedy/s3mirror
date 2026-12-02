@@ -35,7 +35,7 @@ On macOS or Linux, Homebrew is the easiest route:
 brew install netspeedy/tap/s3mirror
 ```
 
-> On recent Homebrew, new third-party taps require explicit trust. If installation is refused, run `brew trust netspeedy/tap` once, then install again.
+> Recent Homebrew won't install from a third-party tap until you trust it. If it refuses, run `brew trust netspeedy/tap` once and install again.
 
 The container image is published to GHCR for `linux/amd64` and `linux/arm64`:
 
@@ -279,14 +279,15 @@ For cron or a systemd timer, log to a file and keep the console quiet:
 s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror.log --quiet
 ```
 
-Each run starts the log file with a session header, so it can be tailed or rotated
-by other tools. s3mirror exits `0` when the run finishes without errors and `1`
-when anything went wrong, including a bad config or an endpoint it can't reach. A
-bad flag or flag value exits `2` before anything runs. Ctrl+C exits `130` and
-`SIGTERM`, from `kill`, `systemctl stop` or `docker stop`, exits `143`: both let the
-transfers already running finish and drop the rest. Alert on any non-zero exit code.
-The final summary reports buckets processed and created, objects copied and
-deleted, data transferred, average throughput and the error count.
+s3mirror appends to the log file and starts each run with a session header, so you
+can tail it or rotate it with the usual tools. It exits `0` when the run finishes
+without errors and `1` when anything went wrong, including a bad config or an
+endpoint it can't reach. A bad flag or flag value exits `2` before anything runs.
+Ctrl+C exits `130`, and `SIGTERM` (from `kill`, `systemctl stop` or `docker stop`)
+exits `143`. Either way, transfers already running finish and the rest are dropped.
+Alert on any non-zero exit code. The final summary reports buckets processed and
+created, objects copied and deleted, data transferred, average throughput and the
+error count.
 
 | Mode | Console | Log file | Typical use |
 |------|---------|----------|-------------|
@@ -329,10 +330,11 @@ source is removed, including objects someone wrote straight to the destination o
 purpose. Use `--no-delete` for a single run, or set `delete_extraneous: false` to
 turn it off for good.
 
-Give it credentials that can only do what the mirror needs. Exclude buckets that
-are temporary, test-only or belong only to the destination. Keep independent
-backups of anything critical before you enable deletion. Try new endpoints and
-credential changes against a non-production bucket first.
+Give it credentials that can only do what the mirror needs, and exclude buckets
+that are temporary or test-only, or whose destination copy holds objects the
+source doesn't, since deletion would remove them. Before you turn deletion on,
+make sure anything critical is backed up somewhere else. Try new
+endpoints and credential changes against a non-production bucket first.
 
 ## Troubleshooting
 
@@ -342,11 +344,12 @@ proxies let the machine reach both endpoints. If destination buckets aren't
 created, the destination credential probably can't create buckets, or the provider
 wants them created in a particular region or ahead of time.
 
-If an object isn't copied again, its key and size match, so s3mirror considers it
-in sync. Delete or rename the destination copy to force a copy. If cron output is
-too noisy, use `--quiet` with `--log-file`. With `verify_ssl: false`, s3mirror logs
-one `⚠ TLS certificate verification is off` line for that endpoint in place of
-`urllib3`'s per-request warnings, but the TLS risk is still there.
+If an object you expected to be copied wasn't, its key and size already match, so
+s3mirror treats it as in sync. Delete or rename the destination copy to force a
+copy. If cron output is too noisy, use `--quiet` with `--log-file`. With
+`verify_ssl: false`, s3mirror logs one `⚠ TLS certificate verification is off`
+line for that endpoint in place of `urllib3`'s per-request warnings, but the TLS
+risk is still there.
 
 ## Development
 
@@ -363,29 +366,28 @@ make test
 make container-smoke
 ```
 
-The tests in `tests/test_mirror.py` run s3mirror against two moto S3 servers that
-`tests/conftest.py` starts on localhost, one for each side, and inject failures into
-the calls s3mirror makes, so they need no network access or credentials.
+The tests in `tests/test_mirror.py` run s3mirror against two moto S3 servers on
+localhost, one for each side, so you don't need network access or credentials to
+run them.
 
-The Lint workflow runs pylint, black, isort and the tests on Python 3.11 to 3.14,
-builds the container, and builds and checks the website. Pushes to `main` are
-formatted with black and isort automatically. Container Image publishes the
-multi-arch image when a stable tag is pushed, after checking that the tag is on
-`main` and matches `s3mirror.py --version`. Dependabot checks the Python packages,
-the Docker base image, the Actions and the website weekly, and green Dependabot
-pull requests are merged automatically.
+The Lint workflow runs the Python checks on 3.11 to 3.14, smoke-tests the
+container, and builds and checks the website too. Pushes to `main` get black and
+isort applied automatically. Dependabot looks at the Python packages, the Docker
+base image, the Actions and the website every week, and its pull requests merge
+themselves once they're green.
 
-Automated Release tags `v<__version__>` when that tag doesn't exist yet, which
-publishes the image, the Homebrew formula and the GitHub release, with notes
-generated from the pull requests since the previous release, so you release a change of your own
-by bumping `__version__` in its pull request. Automated updates release
-themselves: when release-bearing commits have landed since the last tag
-(`feat:`, `fix:`, `deps:`, `build:` and the others
-`scripts/release/next-release.sh` counts) and every one came from Dependabot,
-Renovate or this repository's workflows, Automated Release bumps `__version__`
-itself and the run for that commit tags it. Dependabot
-titles Python and base-image updates `deps:`, so they ship on their own, while
-Actions updates are `ci:` and website updates `chore:`.
+Releases follow `__version__` in `s3mirror.py`. To release a change of your own,
+bump it in the pull request. Once that's on `main`, Automated Release tags
+`v<__version__>`, and the tag publishes the container image, the formula in
+[netspeedy/homebrew-tap](https://github.com/netspeedy/homebrew-tap) and the GitHub
+release, with notes from the pull requests since the last one.
+
+Updates from Dependabot, Renovate and this repository's own workflows release
+themselves. When every release-bearing commit since the last tag (`feat:`, `fix:`,
+`deps:`, `build:` and the like) came from one of them, Automated Release bumps
+`__version__` itself and then tags the new version. Dependabot titles Python and
+base-image updates `deps:`, so those ship on their own, while Actions updates are
+`ci:` and website updates `chore:`, which don't release.
 
 The [docs site](https://netspeedy.github.io/s3mirror/) is built with Astro and
 Starlight from `website/`, and its [README](website/README.md) covers the `make
@@ -396,21 +398,16 @@ key, a log line or what gets deleted, update the matching pages in the same chan
 `tests/test_docs.py` fails until the CLI reference page lists exactly the flags the
 parser accepts. [AGENTS.md](AGENTS.md) has the repository's conventions in full.
 
-The banner at the top of this page and the social cards are generated. Edit the
-copy, layout or timing in `scripts/readme/build_readme_hero.py` and run `make
-readme-hero`. That rebuilds `assets/s3mirror-readme-hero.svg`, the website's share
-card, mark and icons, and `assets/s3mirror-social-card.png`, which is the image for
-GitHub's social preview and is uploaded by hand in the repository settings. It runs
-the script with `uv`, which installs the pinned fontTools it subsets the fonts
-with, and renders the cards and icons with headless Chrome or Chromium. The fonts
-come from assets.netspeedy.io, so the first run needs network access. If you change
-the headline's words, measure them again with `uv run
-scripts/readme/measure_headline.py`.
-
 Contributions are welcome. Checksum-aware change detection, mirroring metadata,
 tags or storage class, and notes on particular providers would all be useful. Keep
 pull requests focused, run the checks above, and say plainly if a change affects
 deletion, safety or compatibility.
+
+The banner, the social card, and the website's share card, mark and icons all come
+from `scripts/readme/build_readme_hero.py`. Change them there and run `make
+readme-hero` to rebuild the lot; you'll need `uv` and Chrome or Chromium. GitHub
+has no API for social previews, so the social card is uploaded by hand in the
+repository settings.
 
 ## License
 
