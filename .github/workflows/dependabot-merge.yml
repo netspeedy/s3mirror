@@ -287,7 +287,7 @@ jobs:
               merged=$((merged + 1))
               detail="Merged after successful validation.${validation_detail}${approval_detail}"
               printf '| [#%s](%s) | merged | %s |\n' "${pr_number}" "${url}" "$(escape_markdown "${detail}")" >> "${GITHUB_STEP_SUMMARY}"
-            elif printf '%s' "${merge_output}" | grep -Fq 'without workflows permission'; then
+            elif grep -Fq 'without workflows permission' <<<"${merge_output}"; then
               skipped=$((skipped + 1))
               if [ -n "${AUTOMATION_AUTOMERGE_TOKEN:-}" ]; then
                 detail="GitHub rejected the merge because the configured Dependabot merge token does not have enough workflow permissions for this PR."
@@ -295,7 +295,7 @@ jobs:
                 detail="This PR updates workflow files. Add an AUTOMATION_AUTOMERGE_TOKEN secret with contents, pull requests, and workflows write access to automate this class of PR."
               fi
               printf '| [#%s](%s) | skipped | %s |\n' "${pr_number}" "${url}" "$(escape_markdown "${detail}")" >> "${GITHUB_STEP_SUMMARY}"
-            elif printf '%s' "${merge_output}" | grep -Fq "add the \`--auto\` flag"; then
+            elif grep -Fq "add the \`--auto\` flag" <<<"${merge_output}"; then
               if auto_merge_output="$(gh pr merge --auto "${merge_args[@]}" 2>&1)"; then
                 auto_merged=$((auto_merged + 1))
                 detail="Enabled auto-merge after successful validation.${validation_detail}${approval_detail}"
