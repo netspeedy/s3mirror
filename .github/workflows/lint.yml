@@ -3,6 +3,8 @@ name: Lint (Pull Requests)
 on:
   pull_request:
     branches: [ main, master, develop ]
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 concurrency:
