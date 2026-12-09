@@ -162,7 +162,7 @@
   - A person releases their own change by bumping `__version__` in the pull
     request.
   - Running Automated Release by hand acts on the tip of the branch it's run
-    from, without waiting for Lint.
+    from, and refuses unless Lint has passed for a push of that commit.
   - Automated Release and Dependabot Merge trigger on Lint by its name,
     `Lint (Pull Requests)`, so renaming it means updating both.
   - The tag push publishes the GHCR image, the Homebrew formula and the GitHub

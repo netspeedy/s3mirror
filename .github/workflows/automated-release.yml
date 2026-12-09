@@ -17,6 +17,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   tag:
@@ -34,6 +35,20 @@ jobs:
       RELEASE_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
 
     steps:
+      - name: Require Lint to have passed on a manually released commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          passed="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow lint.yml --commit "${RELEASE_SHA}" \
+            --event push --status success --json databaseId --jq length)"
+          if [ "${passed}" = "0" ]; then
+            echo "::error::Lint hasn't passed for a push of ${RELEASE_SHA}, so it can't be released."
+            exit 1
+          fi
+
       - name: Check release automation token
         id: automation
         env:
