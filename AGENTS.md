@@ -145,13 +145,26 @@
 - Pull requests should validate code, the image build and the site without
   gaining access to release or publish credentials.
 - Releases follow `__version__` in `s3mirror.py`:
+  - Lint runs on pull requests and on pushes to `main`. Automated Release runs
+    after Lint succeeds for a push to `main`, and acts on the commit Lint
+    checked, so a failed or cancelled Lint releases nothing. A newer push
+    cancels the older push's Lint, and the newer commit's run covers both.
   - Automated Release tags `v<__version__>` when that tag doesn't exist.
   - When it does exist, and every release-bearing commit since the last tag
     came from Dependabot, Renovate or this repository's workflows
-    (`scripts/release/automated-only.sh`), it bumps `__version__` itself, and
-    the run for that commit tags it.
+    (`scripts/release/automated-only.sh`), it bumps `__version__` itself,
+    unless `main` has moved past the commit Lint checked. Lint then runs on the
+    bump commit, and the run after it tags it.
+  - A version Automated Release bumped is tagged only while every
+    release-bearing commit on top of the bump is automated too. If a person's
+    change lands before the tag, the version waits for a person to bump
+    `__version__` in a pull request.
   - A person releases their own change by bumping `__version__` in the pull
     request.
+  - Running Automated Release by hand acts on the tip of the branch it's run
+    from, and refuses unless Lint has passed for a push of that commit.
+  - Automated Release and Dependabot Merge trigger on Lint by its name,
+    `Lint (Pull Requests)`, so renaming it means updating both.
   - The tag push publishes the GHCR image, the Homebrew formula and the GitHub
     release (`github-release.yml`), with notes generated from the pull requests
     since the last release.
