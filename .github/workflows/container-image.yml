@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_ref:
-        description: Stable release tag to publish, for example v1.0.0
+        description: Release tag to publish, for example v1.0.0 or v1.0.0-rc.1
         required: false
         type: string
 
@@ -27,8 +27,8 @@ jobs:
   verify-release-tag:
     name: Verify Release Tag
     if: |
-      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')) ||
-      (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_ref || '', 'v') && !contains(inputs.release_ref || '', '-rc.'))
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_ref || '', 'v'))
     runs-on: ubuntu-latest
 
     steps:
@@ -62,6 +62,7 @@ jobs:
           pip install -r requirements.txt
 
           expected_version="${RELEASE_REF#v}"
+          expected_version="${expected_version%-rc.*}"
           app_version="$(python s3mirror.py --version | sed -E 's/^S3 Mirror v//')"
 
           if [ "${app_version}" != "${expected_version}" ]; then
@@ -72,8 +73,8 @@ jobs:
   publish:
     name: Publish GHCR Image
     if: |
-      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')) ||
-      (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_ref || '', 'v') && !contains(inputs.release_ref || '', '-rc.'))
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_ref || '', 'v'))
     needs:
       - verify-release-tag
     runs-on: ubuntu-latest
@@ -103,16 +104,50 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      # Only for the labels and annotations; the published tags come from the next step.
       - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ env.RELEASE_REF }}
             type=semver,pattern={{version}},value=${{ env.RELEASE_REF }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_REF }}
-            type=raw,value=latest
+
+      - name: Compute publish tags
+        id: publish_tags
+        run: |
+          image="${IMAGE_NAME}"
+          ref_name="${RELEASE_REF}"
+
+          if [[ "${ref_name}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)-rc\.[0-9]+$ ]]; then
+            {
+              echo "tags<<EOF"
+              printf '%s\n' \
+                "${image}:${ref_name}" \
+                "${image}:rc"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [[ "${ref_name}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            {
+              echo "tags<<EOF"
+              printf '%s\n' \
+                "${image}:${ref_name}" \
+                "${image}:${major}.${minor}.${patch}" \
+                "${image}:${major}.${minor}" \
+                "${image}:latest"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "Unsupported publish ref: ${ref_name}" >&2
+          exit 1
 
       - name: Build and publish image
         uses: docker/build-push-action@v7
@@ -121,7 +156,7 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.publish_tags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: type=gha
@@ -135,6 +170,6 @@ jobs:
             echo "Published container image:"
             echo
             echo '```text'
-            printf '%s\n' "${{ steps.meta.outputs.tags }}"
+            printf '%s\n' "${{ steps.publish_tags.outputs.tags }}"
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"

@@ -1,8 +1,8 @@
 name: GitHub Release
 
 # Every release tag gets its GitHub release, with notes generated from the pull requests since the
-# release before it. Container Image and Publish Homebrew Formula publish the same tag. The first
-# release of a new line also archives the previous line's docs, for Deploy Pages Site to publish.
+# release before it; candidates are published as prereleases. The first stable release of a new
+# line also archives the previous line's docs, for Deploy Pages Site to publish.
 on:
   push:
     tags:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_ref:
-        description: Release tag to publish the GitHub release for, for example v1.0.4
+        description: Release tag to publish the GitHub release for, for example v1.0.4 or v1.0.4-rc.1
         required: true
         type: string
 
@@ -46,8 +46,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ ! "${RELEASE_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Expected a release tag like v1.0.4, got: ${RELEASE_REF}" >&2
+          if [[ "${RELEASE_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${RELEASE_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Expected a release tag like v1.0.4 or v1.0.4-rc.1, got: ${RELEASE_REF}" >&2
             exit 1
           fi
           git fetch --tags --force
@@ -60,12 +64,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_TAG: ${{ steps.tag.outputs.previous }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
           set -euo pipefail
 
+          kind=(--latest)
+          if [ "${PRERELEASE}" = "true" ]; then
+            kind=(--prerelease)
+          fi
+
           if gh release view "${RELEASE_REF}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_REF}" --draft=false --latest
-            printf "Release \`%s\` already existed; marked it published and latest.\n" "${RELEASE_REF}" >> "${GITHUB_STEP_SUMMARY}"
+            gh release edit "${RELEASE_REF}" --draft=false "${kind[@]}"
+            printf "Release \`%s\` already existed; marked it published (%s).\n" "${RELEASE_REF}" "${kind[0]#--}" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
 
@@ -77,7 +87,7 @@ jobs:
             --verify-tag \
             --title "s3mirror ${RELEASE_REF}" \
             --generate-notes "${start[@]}" \
-            --latest
+            "${kind[@]}"
           printf "Published the GitHub release for \`%s\`, with notes since \`%s\`.\n" \
             "${RELEASE_REF}" "${PREVIOUS_TAG:-the first commit}" >> "${GITHUB_STEP_SUMMARY}"
 

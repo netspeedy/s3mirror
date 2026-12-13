@@ -76,10 +76,14 @@ Every stable release is published under four tags:
 | The release tag | <code>{tag}</code> | Never |
 | The version | <code>{tag.replace(/^v/, "")}</code> | Never |
 | The minor line | <code>{minor}</code> | Each patch release in that line |
-| `latest` | `latest` | Each release |
+| `latest` | `latest` | Each stable release |
+
+Each release is a release candidate first, tagged `vX.Y.Z-rc.N`. Candidates are published under that
+tag and `rc`, which moves with each candidate, and never under the version, the minor line or
+`latest`, so you only run one if you ask for it.
 
 Pin the release tag or the version for scheduled jobs, so an upgrade happens when you choose. Images
-are published only for stable tags on `main`, after a check that the tag matches the script's
+are published only for release tags on `main`, after a check that the tag matches the script's
 `__version__`, and carry build provenance and an SBOM.
 
 ## Keeping a log on the host

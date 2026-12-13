@@ -144,48 +144,69 @@
   least-privilege and scoped to the jobs that need them.
 - Pull requests should validate code, the image build and the site without
   gaining access to release or publish credentials.
-- Releases follow `__version__` in `s3mirror.py`:
-  - Lint runs on pull requests and on pushes to `main`. Automated Release runs
-    after Lint succeeds for a push to `main`, and acts on the commit Lint
-    checked, so a failed or cancelled Lint releases nothing. A newer push
-    cancels the older push's Lint, and the newer commit's run covers both.
-  - Automated Release tags `v<__version__>` when that tag doesn't exist.
-  - When it does exist, and every release-bearing commit since the last tag
-    came from Dependabot, Renovate or this repository's workflows
-    (`scripts/release/automated-only.sh`), it bumps `__version__` itself,
-    unless `main` has moved past the commit Lint checked. Lint then runs on the
-    bump commit, and the run after it tags it.
-  - A version Automated Release bumped is tagged only while every
-    release-bearing commit on top of the bump is automated too. If a person's
-    change lands before the tag, the version waits for a person to bump
-    `__version__` in a pull request.
-  - A person releases their own change by bumping `__version__` in the pull
-    request.
-  - Running Automated Release by hand acts on the tip of the branch it's run
-    from, and refuses unless Lint has passed for a push of that commit.
-  - Automated Release and Dependabot Merge trigger on Lint by its name,
-    `Lint (Pull Requests)`, so renaming it means updating both.
-  - The tag push publishes the GHCR image, the Homebrew formula and the GitHub
-    release (`github-release.yml`), with notes generated from the pull requests
-    since the last release.
+- Releases are tagged `vX.Y.Z`, and each one is a release candidate,
+  `vX.Y.Z-rc.N`, first. `scripts/release/next-release.sh` picks the version
+  from the commit subjects since the last stable tag, and the release
+  automation sets `__version__` in `s3mirror.py` to match, so don't bump it by
+  hand: a bump in a pull request is set back to the computed version.
+  - Lint runs on pull requests and on pushes to `main`. Automated Release
+    Candidate runs after Lint succeeds for a push to `main`, and acts on the
+    commit Lint checked, so a failed or cancelled Lint releases nothing. A
+    newer push cancels the older push's Lint, and the newer commit's run covers
+    both. A run does nothing once `main` has moved past its commit.
+  - When something release-bearing has landed since the last stable tag and
+    `__version__` doesn't match the next version, it commits the change as
+    netspeedybot (`scripts/release/update-release-metadata.sh`, subject
+    `chore(release): update release metadata for vX.Y.Z`) and stops. Lint runs
+    on that commit, and the run after it tags `vX.Y.Z-rc.N` and waits for
+    GitHub Release and Container Image to publish the candidate.
+  - If every release-bearing commit since the last stable tag came from
+    Dependabot, Renovate or this repository's workflows
+    (`scripts/release/automated-only.sh`), the same run then tags that commit
+    `vX.Y.Z` and waits for the stable publish workflows.
+  - Otherwise the candidate waits for you to run Promote Release Candidate with
+    its tag, which tags the same commit `vX.Y.Z` and waits for GitHub Release,
+    Container Image and Publish Homebrew Formula. It's also how to finish a
+    bot-only run that failed after its candidate was published. While a
+    candidate waits, every validated push to `main` tags the next one,
+    docs-only pushes included. That's expected.
+  - Running Automated Release Candidate by hand acts on the tip of the branch
+    it's run from, and refuses unless Lint has passed for a push of that
+    commit.
+  - Automated Release Candidate and Dependabot Merge trigger on Lint by its
+    name, `Lint (Pull Requests)`, so renaming it means updating both.
+  - `RELEASE_AUTOMATION_TOKEN` pushes the metadata commits and the tags,
+    because a push made with `GITHUB_TOKEN` starts no workflows. Without it,
+    Automated Release Candidate skips tagging and Promote Release Candidate
+    fails.
+  - Every tag gets its GitHub release (`github-release.yml`), with notes
+    generated from the pull requests since the release before it. Candidates
+    are prereleases, and only stable releases are marked latest. Container
+    Image publishes a candidate as `vX.Y.Z-rc.N` and `rc`, and a stable release
+    as `vX.Y.Z`, `X.Y.Z`, `X.Y` and `latest`. Publish Homebrew Formula only
+    publishes stable releases.
 - `feat:`, `fix:`, `perf:`, `revert:`, `build:`, `deps:`, `packaging:` and
   `release:` commits, and breaking changes, are release-bearing
   (`scripts/release/next-release.sh` decides); `docs:`, `ci:`, `chore:` and
-  `test:` aren't. `automated-only.sh` recognises automated commits by their
-  author's noreply email, not by name. Dependabot titles Python and base-image
-  updates `deps:`, so they release themselves, while Actions updates are `ci:`
-  and website updates `chore:`.
+  `test:` aren't. `feat:` is a minor release, `!` or `BREAKING CHANGE:` a
+  major, and the rest a patch. `automated-only.sh` recognises automated
+  commits by their author's noreply email, not by name. Dependabot titles
+  Python and base-image updates `deps:`, so they release themselves, while
+  Actions updates are `ci:` and website updates `chore:`.
 - Dependabot checks the Python packages, the base image, the Actions and the
   website every week, and Dependabot Merge merges its pull requests once
   they're green.
-- Container Image and Publish Homebrew Formula only publish stable tags that
-  are on `main` and match `s3mirror.py --version`.
+- Container Image and Publish Homebrew Formula only publish tags that are on
+  `main` and match `s3mirror.py --version`; a candidate matches the version
+  it's a candidate for.
 - Deploy Pages Site runs on pushes to `main`, published releases, completed
   GitHub Release runs and by hand. GitHub Release creates releases with
   `GITHUB_TOKEN`, which doesn't start release-event workflows, so the
   `workflow_run` trigger is what puts a new version on the site. The docs
   archive jobs are in GitHub Release for the same reason: the archive is
-  attached before the run completes.
+  attached before the run completes. A candidate's run redeploys the site
+  too, but the pages still name the latest stable release, because
+  `releases/latest` skips prereleases.
 - Deploy Pages Site passes the latest release and the archived lines to the
   build in `SITE_METADATA_FILE` (the lines as `docs_versions`, which the build
   writes to the root's `versions.json`), unpacks the archives into
@@ -235,7 +256,8 @@
 - If you change release tagging, also run:
   ```bash
   bash scripts/release/next-release.sh
-  bash scripts/release/automated-only.sh "$(git describe --tags --abbrev=0)" HEAD
+  bash scripts/release/automated-only.sh "$(git describe --tags --abbrev=0 --exclude '*-rc.*')" HEAD
+  bash scripts/release/check-version-consistency.sh
   ```
 - If you change the docs archive, rehearse it in a disposable clone. Tag `HEAD`
   there with the next line's first version (`git tag v1.1.0`) and run by hand
@@ -250,8 +272,7 @@
   current turn.
 - Use conventional commit subjects such as `feat:`, `fix:`, `docs:`, `ci:`,
   `deps:`, `chore:` or `test:`, and pick the type for its release effect: site
-  changes are `docs:` and workflow changes are `ci:`. A `feat:` or `fix:` only
-  ships when `__version__` is bumped in the same pull request.
+  changes are `docs:` and workflow changes are `ci:`.
 - Keep changes focused by concern: runtime logic, automation, docs, packaging
   and website work shouldn't be bundled casually. A bug found while working on
   something else gets its own pull request.
