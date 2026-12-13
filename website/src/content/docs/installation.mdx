@@ -9,8 +9,8 @@ import { links, release } from "../../lib/site";
 export const image = `${links.image}:${release.tagged ? release.version : "latest"}`;
 
 s3mirror is one Python script. It needs Python 3.11 or newer and three packages: `boto3`, `urllib3`
-and `PyYAML`. Every release is published as a Homebrew formula and a multi-arch container image,
-from the same tag.
+and `PyYAML`. Every stable release is published as a Homebrew formula and a multi-arch container
+image, from the same tag.
 
 ## Homebrew
 

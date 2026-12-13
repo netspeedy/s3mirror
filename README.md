@@ -301,7 +301,9 @@ error count.
 Stable releases are published to
 [`ghcr.io/netspeedy/s3mirror`](https://github.com/netspeedy/s3mirror/pkgs/container/s3mirror)
 with the tags `latest`, the version (`X.Y.Z`), the minor version (`X.Y`) and the Git
-tag (`vX.Y.Z`). Mount the config and pass the same flags:
+tag (`vX.Y.Z`). Release candidates come out first as `vX.Y.Z-rc.N` and are tagged
+only with that and `rc`, so `latest` never points at one. Homebrew only gets stable
+releases. Mount the config and pass the same flags:
 
 ```bash
 docker run --rm \
