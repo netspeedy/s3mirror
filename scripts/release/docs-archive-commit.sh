@@ -9,9 +9,6 @@
 # docs: and ci: changes that landed after the last release. If nothing release-bearing landed
 # between the two tags, it's the commit before the new line's first tag.
 #
-# s3mirror's versions are chosen by bumping __version__, so a new minor needn't contain a feat:
-# commit, which is why this doesn't look for one the way next-release.sh's minor bump does.
-#
 # Usage: bash scripts/release/docs-archive-commit.sh <last tag of the old line> <first tag of the new line>
 set -euo pipefail
 

@@ -1,4 +1,4 @@
-name: Automated Release
+name: Automated Release Candidate
 
 on:
   workflow_run:
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   tag:
-    name: Create Release Tag
+    name: Create Release Candidate Tag
     if: |
       github.event_name == 'workflow_dispatch' ||
       (
@@ -68,7 +68,7 @@ jobs:
           {
             echo "Automated release tagging skipped."
             echo
-            echo "Add a \`RELEASE_AUTOMATION_TOKEN\` repository secret with contents and workflows write access to enable stable tag creation."
+            echo "Add a \`RELEASE_AUTOMATION_TOKEN\` repository secret with contents and workflows write access to enable RC and stable tag creation."
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Checkout repository
@@ -79,147 +79,188 @@ jobs:
           persist-credentials: false
           ref: ${{ env.RELEASE_SHA }}
 
-      - name: Resolve app version
-        if: steps.automation.outputs.enabled == 'true'
-        id: version
-        run: |
-          version="$(python -c 'import ast; from pathlib import Path; tree = ast.parse(Path("s3mirror.py").read_text()); print(next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Name) and target.id == "__version__"))')"
-
-          if ! printf '%s\n' "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            printf 'invalid release version: %s\n' "${version}" >&2
-            exit 1
-          fi
-
-          {
-            echo "version=${version}"
-            echo "tag=v${version}"
-          } >> "${GITHUB_OUTPUT}"
-
       - name: Fetch tags
         if: steps.automation.outputs.enabled == 'true'
         run: git fetch --tags --force
 
-      - name: Skip if release tag already exists
+      - name: Skip if release tag already exists on HEAD
         if: steps.automation.outputs.enabled == 'true'
         id: existing
         run: |
-          tag="${{ steps.version.outputs.tag }}"
-          if git show-ref --verify --quiet "refs/tags/${tag}"; then
+          existing_tag="$(git tag --points-at "${RELEASE_SHA}" --list 'v*' | head -n1 || true)"
+          if [ -n "${existing_tag}" ]; then
             echo "release_required=false" >> "${GITHUB_OUTPUT}"
+            echo "existing_tag=${existing_tag}" >> "${GITHUB_OUTPUT}"
           else
             echo "release_required=true" >> "${GITHUB_OUTPUT}"
           fi
 
-      # A version this workflow bumped is tagged only while everything on top of the bump is automated too.
-      - name: Check what landed since an automated version bump
+      - name: Compute next release tag
+        id: release
         if: steps.existing.outputs.release_required == 'true'
-        id: since_bump
-        run: |
-          set -euo pipefail
-
-          bump_commit="$(git log -1 --format=%H -G '^__version__ = ' "${RELEASE_SHA}" -- s3mirror.py)"
-          if [ "$(git log -1 --format=%ae "${bump_commit}")" = "45371234+netspeedybot@users.noreply.github.com" ]; then
-            bash scripts/release/automated-only.sh "${bump_commit}" "${RELEASE_SHA}" >> "${GITHUB_OUTPUT}"
-          fi
-
-      # Automated updates ship on their own: the bump commit is validated by Lint like any other push,
-      # and the run after that tags it.
-      - name: Work out whether unreleased changes need a release
-        if: steps.existing.outputs.release_required == 'false'
-        id: next
         run: |
           while IFS='=' read -r key value; do
             echo "${key}=${value}" >> "${GITHUB_OUTPUT}"
           done < <(bash scripts/release/next-release.sh)
 
-      - name: Check whether the changes are only automated updates
-        if: steps.next.outputs.release_required == 'true'
-        id: authors
-        run: bash scripts/release/automated-only.sh "${{ steps.next.outputs.previous_tag }}" "${RELEASE_SHA}" >> "${GITHUB_OUTPUT}"
+      - name: Compute next prerelease tag
+        id: candidate
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
+        run: |
+          stable_tag="${{ steps.release.outputs.next_tag }}"
+          latest_candidate="$(
+            git tag --list "${stable_tag}-rc.*" --sort=-v:refname \
+              | head -n1 || true
+          )"
+          rc_number=1
+          if [ -n "${latest_candidate}" ]; then
+            rc_number="${latest_candidate##*.}"
+            rc_number="$((rc_number + 1))"
+          fi
+          echo "stable_tag=${stable_tag}" >> "${GITHUB_OUTPUT}"
+          echo "candidate_tag=${stable_tag}-rc.${rc_number}" >> "${GITHUB_OUTPUT}"
 
-      - name: Bump __version__ on main
-        if: steps.next.outputs.release_required == 'true' && steps.authors.outputs.automated_only == 'true'
-        id: bump
+      # Updates from Dependabot, Renovate and this repository's workflows go all the way to stable.
+      # A release-bearing change a person merged stops at the candidate, for someone to promote.
+      - name: Check whether the release is only automated updates
+        id: authors
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
+        run: bash scripts/release/automated-only.sh "${{ steps.release.outputs.previous_tag }}" "${RELEASE_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Update release metadata on main
+        id: metadata
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          NEXT_TAG: ${{ steps.next.outputs.next_tag }}
           RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
         run: |
           set -euo pipefail
 
           git fetch origin "refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}" --force
-          if [ "$(git rev-parse "refs/remotes/origin/${DEFAULT_BRANCH}")" != "${RELEASE_SHA}" ]; then
-            echo "main has moved on; the run for the newer commit will handle the release."
+          remote_sha="$(git rev-parse "refs/remotes/origin/${DEFAULT_BRANCH}")"
+          if [ "${remote_sha}" != "${RELEASE_SHA}" ]; then
+            echo "main has moved from ${RELEASE_SHA} to ${remote_sha}; a newer release workflow run will handle it."
+            echo "updated=true" >> "${GITHUB_OUTPUT}"
+            echo "reason=stale-main" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
-          version="${NEXT_TAG#v}"
-          python - "${version}" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
+          bash scripts/release/update-release-metadata.sh "${{ steps.candidate.outputs.stable_tag }}"
 
-          path = Path("s3mirror.py")
-          text, count = re.subn(
-              r'^__version__ = "[^"]+"$', f'__version__ = "{sys.argv[1]}"', path.read_text(), flags=re.M
-          )
-          if count != 1:
-              raise SystemExit("expected exactly one __version__ assignment in s3mirror.py")
-          path.write_text(text)
-          PY
+          if git diff --quiet -- s3mirror.py; then
+            echo "updated=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
 
           git config user.name "netspeedybot"
           git config user.email "45371234+netspeedybot@users.noreply.github.com"
-          git commit -q -m "chore(release): bump version to ${version}" -- s3mirror.py
-          if ! git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+          git add s3mirror.py
+          git commit -m "chore(release): update release metadata for ${{ steps.candidate.outputs.stable_tag }}"
+
+          if ! git push \
+            "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
             "HEAD:refs/heads/${DEFAULT_BRANCH}" 2>push.err; then
             cat push.err >&2
-            if grep -Eiq 'non-fast-forward|fetch first|rejected' push.err; then
-              echo "main moved while pushing the version bump; the run for the newer commit will handle it."
+            if grep -Eiq 'non-fast-forward|fetch first|stale info|rejected' push.err; then
+              echo "main moved while pushing the release metadata update; a newer release workflow run will handle it."
+              echo "updated=true" >> "${GITHUB_OUTPUT}"
+              echo "reason=stale-main" >> "${GITHUB_OUTPUT}"
               exit 0
             fi
             exit 1
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
-      - name: Create and push stable tag
-        if: steps.existing.outputs.release_required == 'true' && steps.since_bump.outputs.automated_only != 'false'
+          echo "updated=true" >> "${GITHUB_OUTPUT}"
+          echo "reason=pushed" >> "${GITHUB_OUTPUT}"
+
+      - name: Create and push prerelease tag
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true'
         env:
           RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
         run: |
           set -euo pipefail
 
-          tag="${{ steps.version.outputs.tag }}"
+          git config user.name "netspeedybot"
+          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git tag -a "${{ steps.candidate.outputs.candidate_tag }}" "${RELEASE_SHA}" \
+            -m "Release candidate ${{ steps.candidate.outputs.candidate_tag }}"
+          git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/tags/${{ steps.candidate.outputs.candidate_tag }}"
+
+      - name: Wait for prerelease publish workflows
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release/wait-for-tag-workflow-runs.sh \
+            "${{ steps.candidate.outputs.candidate_tag }}" \
+            "${RELEASE_SHA}" \
+            github-release.yml \
+            container-image.yml
+
+      # The candidate's publish workflows passed, so the same commit becomes the stable release.
+      - name: Create and push stable tag
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true' && steps.authors.outputs.automated_only == 'true'
+        env:
+          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+        run: |
+          set -euo pipefail
 
           git config user.name "netspeedybot"
           git config user.email "45371234+netspeedybot@users.noreply.github.com"
-          git tag -a "${tag}" -m "Release ${tag}" "${RELEASE_SHA}"
+          git tag -a "${{ steps.candidate.outputs.stable_tag }}" "${RELEASE_SHA}" \
+            -m "Release ${{ steps.candidate.outputs.stable_tag }}"
           git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-            "refs/tags/${tag}"
+            "refs/tags/${{ steps.candidate.outputs.stable_tag }}"
+
+      - name: Wait for stable publish workflows
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true' && steps.authors.outputs.automated_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release/wait-for-tag-workflow-runs.sh \
+            "${{ steps.candidate.outputs.stable_tag }}" \
+            "${RELEASE_SHA}" \
+            github-release.yml \
+            container-image.yml \
+            publish-homebrew-formula.yml
 
       - name: Write workflow summary
         if: steps.automation.outputs.enabled == 'true'
         run: |
-          tag="${{ steps.version.outputs.tag }}"
-
-          if [ "${{ steps.since_bump.outputs.automated_only }}" = "false" ]; then
-            printf "\`%s\` isn't tagged: this workflow bumped \`__version__\` to it, and %s release-bearing change(s) people merged have landed since, so bump \`__version__\` in a pull request to release them.\n" \
-              "${tag}" "${{ steps.since_bump.outputs.human_commits }}" >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          if [ -n "${{ steps.bump.outputs.version }}" ]; then
-            printf "Bumped \`__version__\` to \`%s\` for the %s changes since \`%s\`; once Lint passes on that commit, the next run tags and publishes it.\n" \
-              "${{ steps.bump.outputs.version }}" "${{ steps.next.outputs.bump }}" "${tag}" >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          if [ "${{ steps.authors.outputs.automated_only }}" = "false" ]; then
-            printf "Release tag \`%s\` already exists. %s release-bearing change(s) people merged have landed since, so bump \`__version__\` in a pull request to release them.\n" \
-              "${tag}" "${{ steps.authors.outputs.human_commits }}" >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          if [ "${{ steps.existing.outputs.release_required }}" != "true" ]; then
-            printf "Release tag \`%s\` already exists and nothing release-bearing has landed since.\n" "${tag}" >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${{ steps.existing.outputs.release_required }}" = "false" ]; then
+            printf "Release tag already present on HEAD: \`%s\`\n" "${{ steps.existing.outputs.existing_tag }}" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
 
-          printf "Created stable release tag \`%s\`.\n" "${tag}" >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${{ steps.release.outputs.release_required }}" != "true" ]; then
+            printf "No releasable commits were found since \`%s\`; skipping automated RC tagging.\n" "${{ steps.release.outputs.previous_tag }}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          if [ "${{ steps.metadata.outputs.reason }}" = "stale-main" ]; then
+            printf "\`main\` has moved on from \`%s\`, so the run for the newer commit handles the release.\n" "${RELEASE_SHA}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          if [ "${{ steps.metadata.outputs.reason }}" = "pushed" ]; then
+            printf "Updated \`__version__\` for \`%s\`; once Lint passes on that commit, the next run tags the release candidate.\n" \
+              "${{ steps.candidate.outputs.stable_tag }}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          if [ "${{ steps.authors.outputs.automated_only }}" != "true" ]; then
+            printf "Created release candidate \`%s\` for \`%s\` (%s bump from \`%s\`) and validated its publish path. It includes %s release-bearing change(s) that people merged, so promote it with the \`Promote Release Candidate\` workflow when it's ready.\n" \
+              "${{ steps.candidate.outputs.candidate_tag }}" \
+              "${{ steps.candidate.outputs.stable_tag }}" \
+              "${{ steps.release.outputs.bump }}" \
+              "${{ steps.release.outputs.previous_tag }}" \
+              "${{ steps.authors.outputs.human_commits }}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          printf "Created automated release candidate \`%s\`, validated the prerelease publish path, and promoted it to stable \`%s\` (%s bump from \`%s\`).\n" \
+            "${{ steps.candidate.outputs.candidate_tag }}" \
+            "${{ steps.candidate.outputs.stable_tag }}" \
+            "${{ steps.release.outputs.bump }}" \
+            "${{ steps.release.outputs.previous_tag }}" >> "${GITHUB_STEP_SUMMARY}"
