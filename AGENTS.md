@@ -150,6 +150,14 @@
   least-privilege and scoped to the jobs that need them.
 - Pull requests should validate code, the image build and the site without
   gaining access to release or publish credentials.
+- Docker Hub refuses GitHub's runners often enough to break CI, so every job
+  that pulls from it starts with the "Use the Docker Hub mirror" step, before
+  QEMU and Buildx. It points dockerd at `DOCKER_HUB_MIRROR` (mirror.gcr.io, set
+  in the workflow's `env`) and logs out of Docker Hub, and its
+  `buildkitd-config` output goes to setup-buildx so BuildKit uses the mirror
+  too. Pulls fall back to Docker Hub when the mirror can't serve an image, and
+  an empty `DOCKER_HUB_MIRROR` turns the step off. A new job that pulls from
+  Docker Hub needs the same step, copied as it is.
 - Releases are tagged `vX.Y.Z`, and each one is a release candidate,
   `vX.Y.Z-rc.N`, first. `scripts/release/next-release.sh` picks the version
   from the commit subjects since the last stable tag, and the release
