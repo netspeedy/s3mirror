@@ -182,7 +182,8 @@
   - Automated Release Candidate and Dependabot Merge trigger on Lint by its
     name, `Lint (Pull Requests)`, so renaming it means updating both.
   - `RELEASE_AUTOMATION_TOKEN` pushes the metadata commits and the tags,
-    because a push made with `GITHUB_TOKEN` starts no workflows. Without it,
+    because a push made with `GITHUB_TOKEN` starts no workflows. The `release`
+    Environment holds it, and only `main` and `v*` tags can use it. Without it,
     Automated Release Candidate skips tagging and Promote Release Candidate
     fails.
   - Every tag gets its GitHub release (`github-release.yml`), with notes
