@@ -139,6 +139,8 @@ jobs:
       - name: Check whether the release is only automated updates
         id: authors
         if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/automated-only.sh "${{ steps.release.outputs.previous_tag }}" "${RELEASE_SHA}" >> "${GITHUB_OUTPUT}"
 
       - name: Update release metadata on main
@@ -171,16 +173,14 @@ jobs:
           git add s3mirror.py
           git commit -m "chore(release): update release metadata for ${{ steps.candidate.outputs.stable_tag }}"
 
-          if ! git push \
-            "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-            "HEAD:refs/heads/${DEFAULT_BRANCH}" 2>push.err; then
-            cat push.err >&2
-            if grep -Eiq 'non-fast-forward|fetch first|stale info|rejected' push.err; then
-              echo "main moved while pushing the release metadata update; a newer release workflow run will handle it."
-              echo "updated=true" >> "${GITHUB_OUTPUT}"
-              echo "reason=stale-main" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
+          status=0
+          GH_TOKEN="${RELEASE_AUTOMATION_TOKEN}" bash scripts/release/github-commit.sh "${DEFAULT_BRANCH}" "${RELEASE_SHA}" HEAD || status=$?
+          if [ "${status}" -eq 3 ]; then
+            echo "main moved while committing the release metadata update; a newer release workflow run will handle it."
+            echo "updated=true" >> "${GITHUB_OUTPUT}"
+            echo "reason=stale-main" >> "${GITHUB_OUTPUT}"
+            exit 0
+          elif [ "${status}" -ne 0 ]; then
             exit 1
           fi
 

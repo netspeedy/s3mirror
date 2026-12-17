@@ -62,8 +62,11 @@ jobs:
           git diff --stat
         fi
 
-    - name: Commit and push changes
+    # Through GitHub's API, so GitHub signs it.
+    - name: Commit changes
       if: steps.changes.outputs.changes == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         git add s3mirror.py tests
         git commit -m "chore: auto-format code with black and isort
@@ -71,7 +74,7 @@ jobs:
         - Auto-formatted with black (https://github.com/psf/black)
         - Import ordering fixed with isort (https://pycqa.github.io/isort)
         - [skip ci]"
-        git push
+        bash scripts/release/github-commit.sh "${GITHUB_REF_NAME}" "$(git rev-parse HEAD^)" HEAD
 
     - name: Summary
       run: |
