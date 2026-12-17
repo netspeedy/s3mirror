@@ -1,6 +1,6 @@
 ---
 title: Container
-description: Run the GHCR image with a mounted config, keep a log on the host, pin a version, and schedule it.
+description: Run the GHCR image with a mounted config and keys from the environment, keep a log on the host, pin a version, and schedule it.
 ---
 
 import { Code } from "@astrojs/starlight/components";
@@ -30,6 +30,13 @@ export const withCa = lines(
   "docker run --rm \\",
   "  -v /etc/s3mirror.yaml:/config/config.yaml:ro \\",
   "  -v /etc/ssl/certs/internal-ca.pem:/config/internal-ca.pem:ro \\",
+  `  ${image} \\`,
+  "  --config /config/config.yaml",
+);
+export const withEnv = lines(
+  "docker run --rm \\",
+  "  --env-file /etc/s3mirror.env \\",
+  "  -v /etc/s3mirror.yaml:/config/config.yaml:ro \\",
   `  ${image} \\`,
   "  --config /config/config.yaml",
 );
@@ -100,6 +107,26 @@ to anything.
 
 The config only has to be readable by the user the container runs as. With `--user`, a config that's
 `chmod 600` and owned by you works.
+
+## Keys from the environment
+
+The endpoints and keys can come from `S3MIRROR_*` environment variables instead of the mounted
+file, so the file holds nothing secret. With Docker, put them in an env file only you can read:
+
+<Code lang="bash" code={withEnv} />
+
+```ini title="/etc/s3mirror.env"
+S3MIRROR_SOURCE_ENDPOINT_URL=https://s3.source.example.com
+S3MIRROR_SOURCE_ACCESS_KEY_ID=SOURCE_ACCESS_KEY
+S3MIRROR_SOURCE_SECRET_ACCESS_KEY=SOURCE_SECRET_KEY
+S3MIRROR_DESTINATION_ENDPOINT_URL=https://s3.destination.example.com
+S3MIRROR_DESTINATION_ACCESS_KEY_ID=DEST_ACCESS_KEY
+S3MIRROR_DESTINATION_SECRET_ACCESS_KEY=DEST_SECRET_KEY
+```
+
+In Kubernetes, keep the variables in a Secret and load it into the container with `envFrom`, and
+mount the rest of the config from a ConfigMap. A variable that's set but empty stops s3mirror with a
+config error rather than falling back to the file.
 
 ## A private CA
 

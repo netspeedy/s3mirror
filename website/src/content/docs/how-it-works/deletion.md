@@ -18,17 +18,20 @@ Deletion works bucket by bucket, and only on the buckets s3mirror is mirroring i
   buckets beyond the connection check, so it never looks inside them.
 - Buckets named in `exclude_buckets` are skipped on both sides, so their destination copies are left
   alone too.
+- With `--bucket` or `include_buckets`, only the named buckets are mirrored, so deletion only
+  happens in those.
 - Buckets themselves are never deleted, even when the source bucket has gone.
 
 Deletion compares keys only. An object whose key exists on both sides is never deleted, though it
-may be overwritten if its size differs. And it only ever works from two complete listings: if either
+may be overwritten if its size or ETag differs. And it only ever works from two complete listings: if either
 side's listing fails, nothing in that bucket is deleted, as [below](#when-a-listing-fails)
 explains.
 
 ## When it happens
 
 Within each bucket, the deletions run after the copies, once every copy has finished. They run even
-if some copies failed. They use the same number of workers as the copies, `max_workers`.
+if some copies failed, or couldn't be verified against the source. They use the same number of
+workers as the copies, `max_workers`. `--verify` and `--verify-metadata` never delete anything.
 
 At the normal log level a run only reports how many objects it deleted:
 

@@ -6,9 +6,15 @@ description: Every s3mirror flag, with its default and exactly what it changes.
 import FlagTable from "../../../components/FlagTable.astro";
 
 export const runOptions = [
-  { short: "-c", flag: "--config", arg: "FILE", description: "Config file to read, `.yaml`, `.yml` or `.json`. Without it, s3mirror runs on its built-in placeholders, which fail the connection check, so in practice every run needs it." },
+  { short: "-c", flag: "--config", arg: "FILE", description: "Config file to read, `.yaml`, `.yml` or `.json`. Without it, s3mirror runs on its built-in placeholders unless the `S3MIRROR_*` environment variables set both endpoints and keys." },
   { short: "-w", flag: "--workers", arg: "N", default: "max_workers", description: "Objects to copy, and later delete, at the same time, overriding `max_workers` (20 unless the config sets it). Must be a whole number of at least 1." },
+  { flag: "--bucket", arg: "NAME", default: "include_buckets", description: "Mirror only this bucket. Repeat it for more. It replaces `include_buckets` for the run, `exclude_buckets` still applies, and the source's buckets are never listed: each named bucket is checked with `HeadBucket` instead, and one that isn't on the source stops the run before anything is written." },
   { flag: "--no-delete", description: "Don't delete destination objects the source doesn't have, whatever `delete_extraneous` says. The run copies and reports, nothing more." },
+];
+
+export const verifyOptions = [
+  { flag: "--verify", description: "Write nothing. List each selected bucket on both sides and report keys missing at the destination, keys only at the destination, and objects whose size or ETag differs, then exit 0 if everything matches or 1 if not. ETags are compared only with `compare: etag`." },
+  { flag: "--verify-metadata", description: "Everything `--verify` does, and `HeadObject` on every object present on both sides, comparing the metadata s3mirror copies. One request per object per side, so it takes longer." },
 ];
 
 export const outputOptions = [
@@ -26,18 +32,33 @@ export const otherOptions = [
 ## Usage
 
 ```bash
-s3mirror [-c FILE] [-w N] [--no-delete] [-q] [-d] [-l FILE]
+s3mirror [-c FILE] [-w N] [--bucket NAME ...] [--no-delete] [-q] [-d] [-l FILE]
+s3mirror [-c FILE] [--bucket NAME ...] --verify | --verify-metadata
 s3mirror -c FILE --show-config
 s3mirror --version
 ```
 
-s3mirror takes no positional arguments; everything it mirrors is in the config file. Each run
-mirrors every source bucket that isn't excluded, and there are no flags to pick buckets, prefixes
-or objects.
+s3mirror takes no positional arguments. Without `--bucket` or `include_buckets`, a run mirrors
+every source bucket that isn't excluded. There are no flags to pick prefixes or objects.
 
 ## Running
 
 <FlagTable flags={runOptions} />
+
+## Checking a mirror
+
+<FlagTable flags={verifyOptions} />
+
+The last line of a check is the verdict, and it always has the same fields, so you can grep or
+parse it:
+
+```text title="Output"
+Verify: MISMATCH buckets=1 objects=8 missing_buckets=0 missing=0 extra=0 size=0 etag=1 metadata=- errors=0
+```
+
+The first word is `MATCH`, `MISMATCH` when anything differs, or `INCOMPLETE` when a bucket couldn't
+be checked in full. `-` means that comparison wasn't made. [Verification](/s3mirror/how-it-works/verification/#checking-a-mirror)
+has the detail.
 
 ## Output
 
@@ -52,18 +73,22 @@ has the console level for every combination and the format of each destination.
 
 ## Flags and the config
 
-Only two settings can be changed from the command line, and both win over the config for that run:
-`--workers` sets `performance.max_workers`, and `--no-delete` sets `sync.delete_extraneous` to
-`false`. Everything else, including the endpoints and `exclude_buckets`, comes from the file.
+Three settings can be changed from the command line, and each wins over the config for that run:
+`--workers` sets `performance.max_workers`, `--bucket` sets `sync.include_buckets`, and
+`--no-delete` sets `sync.delete_extraneous` to `false`. The endpoints and keys can come from
+`S3MIRROR_*` environment variables instead of the file; [Config keys](/s3mirror/reference/configuration/#environment-variables)
+lists them. Everything else comes from the file.
 
 ## Errors
 
-An unknown flag, a missing value or a `--workers` value that isn't a positive whole number prints
-usage and the problem to standard error and exits 2, before anything else happens:
+An unknown flag, a missing value, an empty `--bucket` or a `--workers` value that isn't a positive
+whole number prints usage and the problem to standard error and exits 2, before anything else
+happens:
 
 ```text title="Output"
-usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--no-delete]
-                [--show-config] [--version]
+usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--bucket NAME]
+                [--no-delete] [--verify] [--verify-metadata] [--show-config]
+                [--version]
 s3mirror: error: argument -w/--workers: must be greater than zero
 ```
 
@@ -72,8 +97,9 @@ s3mirror: error: argument -w/--workers: must be greater than zero
 ## `--help`
 
 ```text title="Output"
-usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--no-delete]
-                [--show-config] [--version]
+usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--bucket NAME]
+                [--no-delete] [--verify] [--verify-metadata] [--show-config]
+                [--version]
 
 S3 Bucket Mirror - Professional bucket synchronization
 
@@ -86,7 +112,12 @@ options:
                        specified)
   -w, --workers N      Number of parallel workers (default: max_workers, 20 if
                        unset)
+  --bucket NAME        Mirror only this bucket; repeat for more (replaces
+                       include_buckets)
   --no-delete          Don't delete extraneous files from destination
+  --verify             Compare source and destination, writing nothing; exit 1
+                       on a difference
+  --verify-metadata    Like --verify, and compare every object's metadata too
   --show-config        Display configuration and exit
   --version            show program's version number and exit
 
@@ -105,6 +136,10 @@ Examples:
 
   # Log to file with debug console output too
   s3mirror --config /etc/s3mirror.yaml --debug --log-file /var/log/s3mirror.log
+
+  # Mirror one bucket, then check the copy without writing anything
+  s3mirror --config /etc/s3mirror.yaml --bucket app-data
+  s3mirror --config /etc/s3mirror.yaml --bucket app-data --verify-metadata
         
 ```
 

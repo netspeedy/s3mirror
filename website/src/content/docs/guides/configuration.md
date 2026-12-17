@@ -4,8 +4,9 @@ description: Write the config file, from both endpoints to exclusions and tuning
 ---
 
 s3mirror reads one config file, in YAML or JSON, with four sections: `source`, `destination`,
-`performance` and `sync`. You pass it with `--config`; there's no default path and no environment
-variables, so without `--config` s3mirror runs with built-in placeholders that point at
+`performance` and `sync`. You pass it with `--config`; there's no default path. Each side's
+endpoint and keys can also come from [environment variables](#keys-from-the-environment), which
+win over the file. Without either, s3mirror runs with built-in placeholders that point at
 `s3.source.example.com` and fail the connection check. [Config keys](/s3mirror/reference/configuration/)
 lists every key with its default; this page is about putting a file together.
 
@@ -90,8 +91,8 @@ constraint, as AWS requires.
 s3mirror uses path-style addressing for both endpoints, so the endpoint URL is the service's root,
 never a bucket's own hostname.
 
-The keys are passed to `boto3` exactly as written. If you leave one out, its placeholder default
-stays and the connection check fails. If you set both keys on a side to `null`, `boto3` falls back
+The keys are passed to `boto3` exactly as written. If you leave one out and no environment variable
+sets it, its placeholder default stays and the connection check fails. If you set both keys on a side to `null`, `boto3` falls back
 to its usual credential chain for that client (environment variables, `~/.aws/credentials`, an
 instance role). The chain is the same for both sides, so that only makes sense for one of them.
 Setting just one of the pair to `null` is a config error.
@@ -101,27 +102,69 @@ trusted CAs. For a private CA or a self-signed certificate, set it to the path o
 the destination above does; [Safety](/s3mirror/how-it-works/safety/#tls) explains when `false` is
 acceptable.
 
+## Keys from the environment
+
+To keep keys out of the file, leave them out and set them in the environment. These six variables
+win over the file:
+
+```bash
+export S3MIRROR_SOURCE_ENDPOINT_URL="https://s3.source.example.com"
+export S3MIRROR_SOURCE_ACCESS_KEY_ID="SOURCE_ACCESS_KEY"
+export S3MIRROR_SOURCE_SECRET_ACCESS_KEY="SOURCE_SECRET_KEY"
+export S3MIRROR_DESTINATION_ENDPOINT_URL="https://s3.destination.example.com"
+export S3MIRROR_DESTINATION_ACCESS_KEY_ID="DEST_ACCESS_KEY"
+export S3MIRROR_DESTINATION_SECRET_ACCESS_KEY="DEST_SECRET_KEY"
+```
+
+In Kubernetes, put them in a Secret and load it into the container with `envFrom`. The file then
+holds only what isn't secret, and can be a ConfigMap. A variable that's set but empty, as a Secret
+missing a key can leave it, stops s3mirror with a config error naming the variable, rather than
+falling back to the file. `--show-config` shows the result with the keys redacted, so you can check
+what was picked up.
+
 ## Choosing what's mirrored
 
 Every source bucket the source credential can list is mirrored, under the same name, unless you
-exclude it:
+name the ones you want or exclude some:
 
 ```yaml
 sync:
+  include_buckets:
+    - app-data
+    - media-assets
   exclude_buckets:
     - scratch-bucket
     - temporary-exports
 ```
 
-Names must match exactly; there are no patterns or prefixes. `exclude_buckets` has to be a list,
-even for one bucket, and a plain string is a config error. Excluded
-buckets are skipped on both sides, so their destination copies are neither updated nor deleted
-from. The run logs `Excluding 2 bucket(s): scratch-bucket, temporary-exports` when any of them are
-on the source.
+With `include_buckets`, only those buckets are mirrored, in that order, and `--bucket NAME`, which
+you can repeat, replaces the list for one run. s3mirror never calls `ListBuckets` then: it checks
+each named bucket with `HeadBucket` on both sides, so a key that can only see those buckets is
+enough. A named bucket that isn't on the source, or that either side refuses to show, stops the
+run before anything is written, so a misspelt name can't go unnoticed.
 
-There's no way to mirror only part of a bucket, or to rename a bucket on the way across. To mirror
-a few buckets out of many, give the source credential access to only those, since s3mirror
-mirrors whatever `ListBuckets` returns.
+Names must match exactly; there are no patterns or prefixes. Both lists have to be lists, even for
+one bucket, and a plain string is a config error. Excluded buckets are skipped on both sides, so
+their destination copies are neither updated nor deleted from, and exclusion wins over a named
+bucket. The run logs `Excluding 2 bucket(s): scratch-bucket, temporary-exports` when any of them
+are on the source.
+
+There's no way to mirror only part of a bucket, or to rename a bucket on the way across.
+
+## Change detection and checks
+
+```yaml
+sync:
+  compare: etag
+  verify_checksums: true
+```
+
+Those are the defaults. An object already at the destination is copied again when its size or
+ETag differs, and every copy keeps the source's ETag and is checked against the source's MD5. For
+a store whose ETags aren't MD5s, such as AWS with SSE-KMS encryption, set both to their
+alternatives, `compare: size` and `verify_checksums: false`.
+[Change detection](/s3mirror/how-it-works/change-detection/) and
+[Verification](/s3mirror/how-it-works/verification/) explain what each one does.
 
 ## Deletion
 
@@ -138,8 +181,10 @@ guessed at. `--no-delete` turns deletion off for one run whatever the file says.
 
 ## Tuning
 
-The defaults copy 20 objects at once, upload anything from 8 MiB up in 8 MiB parts with up to ten
-threads each, and keep up to 50 connections open per endpoint:
+The defaults copy 20 objects at once and keep up to 50 connections open per endpoint. Each object
+is copied the way the source holds it, so its part size comes from the source, and the other three
+settings only apply where s3mirror chooses the part size itself, mostly with
+`verify_checksums: false`:
 
 ```yaml
 performance:
@@ -154,17 +199,17 @@ All five are whole numbers of at least 1; sizes are in bytes. Some starting poin
 
 - Many small objects: raise `max_workers`, and raise `max_pool_connections` with it so each worker
   can keep a connection.
-- A few very large objects: `max_workers` matters less than `max_concurrency` and
-  `multipart_chunksize`, because each large object is split into parts and the parts run in
-  parallel. S3 allows 10,000 parts per upload, which at the default 8 MiB is about 78 GiB, so for
-  a larger object s3mirror raises the part size to the smallest whole number of MiB that fits: a
-  100 GiB object goes up in 11 MiB parts, a 1 TiB one in 105 MiB parts. You don't need to change
-  `multipart_chunksize` for big objects, only if you want bigger parts for all of them.
+- A few very large objects: each one is copied a part at a time, so they go faster side by side
+  than one after another; keep `max_workers` at least as high as the number of them.
 - A rate-limited or shared endpoint: lower `max_workers`, or pass `--workers` for one run.
-- Memory: each large object being uploaded can hold up to ten parts in memory at once, so with 20
-  workers all on large objects and 8 MiB parts that's up to about 1.6 GiB. Lower `max_workers` or
-  `multipart_chunksize` on a small machine. Raised part sizes raise it too: the 1 TiB object above
-  can hold about 1 GiB on its own.
+- Memory: each worker copying a multipart object holds one of its parts in memory, at the size the
+  source uploaded it with. With 20 workers all on objects in 512 MiB parts, that's about 10 GiB.
+  Lower `max_workers` on a small machine, or for a bucket of large multipart objects.
+- Where s3mirror chooses the part size, S3's limit of 10,000 parts per upload means about 78 GiB
+  at the default 8 MiB, so for a larger object it raises the part size to the smallest whole
+  number of MiB that fits: a 100 GiB object goes up in 11 MiB parts, a 1 TiB one in 105 MiB parts.
+  With `verify_checksums: false`, each upload can also hold up to `max_concurrency` parts in memory
+  at once.
 
 ## Several mirrors
 

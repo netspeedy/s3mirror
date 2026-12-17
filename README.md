@@ -16,16 +16,18 @@
 
 s3mirror copies buckets and objects from one S3-compatible endpoint to another:
 AWS S3, MinIO, Ceph, Wasabi, Backblaze B2 or anything else that speaks the S3 API.
-It finds every source bucket, creates any that are missing at the destination, and
-copies objects that are new or whose size has changed. It can also remove objects
-that exist only at the destination, so the destination ends up a true mirror.
+It finds every source bucket, or the ones you name, creates any that are missing at
+the destination, and copies objects that are new or changed, keeping their metadata
+and ETags and checking every copy against the source. It can also remove objects
+that exist only at the destination, so the destination ends up a true mirror, and
+`--verify` checks that it is without writing anything.
 
 It's one Python script with one config file, built on `boto3` so what it does is
 easy to read and audit. It started as an alternative to vendor-specific mirror
 tooling. Its logs work for a person at a terminal and for cron, systemd timers or
 CI, and the exit code tells a scheduler whether the run went cleanly.
 
-**Quick links:** [Install](#install) · [Try it](#try-it) · [Docs](https://netspeedy.github.io/s3mirror/) · [Deletion](https://netspeedy.github.io/s3mirror/how-it-works/deletion/) · [Config keys](https://netspeedy.github.io/s3mirror/reference/configuration/) · [CLI reference](https://netspeedy.github.io/s3mirror/reference/cli/) · [Releases](https://github.com/netspeedy/s3mirror/releases)
+**Quick links:** [Install](#install) · [Try it](#try-it) · [Docs](https://netspeedy.github.io/s3mirror/) · [Deletion](https://netspeedy.github.io/s3mirror/how-it-works/deletion/) · [Verification](https://netspeedy.github.io/s3mirror/how-it-works/verification/) · [Config keys](https://netspeedy.github.io/s3mirror/reference/configuration/) · [CLI reference](https://netspeedy.github.io/s3mirror/reference/cli/) · [Releases](https://github.com/netspeedy/s3mirror/releases)
 
 ## Install
 
@@ -149,11 +151,12 @@ Before a real first run:
 2. Give it its own destination credential that can list, create buckets and upload, plus delete if you'll allow deletion.
 3. Run with `--no-delete` and `--debug` once, and check the bucket list, object counts and actions.
 4. Only then let it delete, and for scheduled runs use `--log-file` and alert on a non-zero exit code.
+5. After a run that matters, run `--verify` and check the verdict is `MATCH`.
 
 ## How it decides
 
 For each source bucket it lists the objects on both sides with `list_objects_v2`
-and compares them by key and size:
+and compares them by key, size and ETag:
 
 ```mermaid
 flowchart TD
@@ -161,7 +164,9 @@ flowchart TD
     B -- No --> C[Copy object]
     B -- Yes --> D{Same byte size?}
     D -- No --> C
-    D -- Yes --> E[Skip object]
+    D -- Yes --> J{Same ETag?}
+    J -- No --> C
+    J -- Yes --> E[Skip object]
     F[Destination-only object] --> G{delete_extraneous enabled?}
     G -- Yes --> H[Delete from destination]
     G -- No --> I[Keep on destination]
@@ -171,15 +176,26 @@ If either listing fails, on its first page or partway through, the bucket is
 skipped with nothing copied or deleted and counted as an error, so a partial
 listing never makes objects look extraneous.
 
-It doesn't compare checksums, ETags, metadata, tags, storage class, ACLs,
-retention settings or version history. That keeps it fast, but two objects with the
-same key and size count as in sync even if their contents differ, metadata-only
-changes aren't mirrored, and versioned history isn't replayed. Bucket policies and
-lifecycle rules at the destination are left alone.
+Comparing ETags works because each copy keeps the source's ETag. A plain object
+goes across in one streamed PUT with the source's MD5 as its `Content-MD5`, and a
+multipart object in the same number of parts of the same size, each with its own
+`Content-MD5`, so the destination refuses anything but the source's bytes and the
+copy's ETag can be checked against the source's. Copies carry Content-Type,
+Content-Encoding, Content-Disposition, Content-Language, Cache-Control, Expires,
+the website redirect and user metadata. An object whose part size s3mirror can't
+work out is still copied, but named in a warning as not verified, and copied again
+on later runs. For a store whose ETags aren't MD5s, such as AWS with SSE-KMS, set
+`verify_checksums: false` and `compare: size`.
 
-Copies stream from `get_object` into `upload_fileobj`, which switches to multipart
-uploads above the configured threshold. Requests use path-style addressing and
-botocore's adaptive retries: up to three retries, so four attempts in all.
+It doesn't compare metadata, tags, storage class, ACLs, retention settings or
+version history, so a change to an object's metadata alone isn't mirrored, though
+`--verify-metadata` reports it. Tags, storage class, ACLs and retention aren't
+copied, and versioned history isn't replayed. Bucket policies and lifecycle rules
+at the destination are left alone.
+
+Requests use path-style addressing and botocore's adaptive retries: up to three
+retries, so four attempts in all. A copy that still fails is started again from the
+source, up to three attempts.
 
 ## Configuration
 
@@ -210,9 +226,12 @@ performance:
 
 sync:
   delete_extraneous: false
+  include_buckets: []
   exclude_buckets:
     - scratch-bucket
     - temporary-exports
+  compare: etag
+  verify_checksums: true
 ```
 
 `source` and `destination` take the same keys:
@@ -227,7 +246,11 @@ sync:
 
 The endpoint and key defaults are the placeholders from the example above, such as
 `https://s3.source.example.com` and `SOURCE_ACCESS_KEY`. They fail the connection
-check, so set all three on both sides.
+check, so set all three on both sides, in the file or in the environment:
+`S3MIRROR_SOURCE_ENDPOINT_URL`, `S3MIRROR_SOURCE_ACCESS_KEY_ID`,
+`S3MIRROR_SOURCE_SECRET_ACCESS_KEY` and the same three with `DESTINATION` win over
+the file, so the keys can come from a secret store or a Kubernetes Secret and never
+be written to disk.
 
 `verify_ssl` defaulted to `false` up to and including 1.0.4. A config that leaves it
 out and points at an endpoint with a self-signed or private-CA certificate now fails
@@ -238,10 +261,10 @@ path for that endpoint, or to `false` if you really can't verify it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `max_workers` | `20` | Worker threads for copies and deletes. |
-| `multipart_threshold` | `8388608` | Object size in bytes at which uploads become multipart. |
-| `multipart_chunksize` | `8388608` | Multipart chunk size in bytes. Raised for an object that would need more than S3's 10,000 parts. |
-| `max_concurrency` | `10` | Per-transfer concurrency in the `boto3` transfer config. |
+| `max_workers` | `20` | Worker threads for copies, deletes and checks. Each one copying a multipart object holds one part in memory. |
+| `multipart_threshold` | `8388608` | With `verify_checksums: false`, object size in bytes at which uploads become multipart. |
+| `multipart_chunksize` | `8388608` | Part size in bytes where s3mirror chooses it, rather than following the source. Raised for an object that would need more than S3's 10,000 parts. |
+| `max_concurrency` | `10` | With `verify_checksums: false`, per-transfer concurrency in the `boto3` transfer config. |
 | `max_pool_connections` | `50` | HTTP connection pool size for each S3 client. |
 
 `sync` controls what gets mirrored:
@@ -249,7 +272,10 @@ path for that endpoint, or to `false` if you really can't verify it.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `delete_extraneous` | `true` | Delete destination objects that don't exist in the source. |
+| `include_buckets` | `[]` | Mirror only these buckets, without ever listing the source's buckets. Empty means all. |
 | `exclude_buckets` | `[]` | Source bucket names to skip entirely. |
+| `compare` | `etag` | Copy an existing object when its size or ETag differs (`etag`), or only its size (`size`). |
+| `verify_checksums` | `true` | Keep each source ETag and check every copy against the source's MD5. |
 
 s3mirror checks the file when it loads it. An unknown section or key, such as a
 misspelt `delete_extranous`, or a value of the wrong type, such as `max_workers:
@@ -264,7 +290,10 @@ Flags override the config for a single run.
 |------|-------------|
 | `-c`, `--config FILE` | Config file, `.yaml`, `.yml` or `.json`. Every real run needs one. |
 | `-w`, `--workers N` | Override `max_workers`. |
+| `--bucket NAME` | Mirror only this bucket; repeat for more. Replaces `include_buckets`. |
 | `--no-delete` | Don't delete destination-only objects, whatever `delete_extraneous` says. |
+| `--verify` | Compare both sides and write nothing. Exits 1 on any difference. |
+| `--verify-metadata` | Like `--verify`, and compare every object's metadata too. |
 | `-q`, `--quiet` | Errors only on the console. |
 | `-d`, `--debug` | Verbose output, including every transfer decision. |
 | `-l`, `--log-file FILE` | Write a full debug log to a file. The console shows only errors unless `--debug` is also set. |
@@ -346,9 +375,12 @@ proxies let the machine reach both endpoints. If destination buckets aren't
 created, the destination credential probably can't create buckets, or the provider
 wants them created in a particular region or ahead of time.
 
-If an object you expected to be copied wasn't, its key and size already match, so
-s3mirror treats it as in sync. Delete or rename the destination copy to force a
-copy. If cron output is too noisy, use `--quiet` with `--log-file`. With
+If an object you expected to be copied wasn't, its key, size and ETag already
+match, so s3mirror treats it as in sync; a metadata-only change doesn't alter
+them. Delete or rename the destination copy to force a copy. If the same object is
+copied on every run with a warning that it isn't verified, its source was uploaded
+in parts s3mirror can't reproduce; the docs' Troubleshooting page covers it. If
+cron output is too noisy, use `--quiet` with `--log-file`. With
 `verify_ssl: false`, s3mirror logs one `⚠ TLS certificate verification is off`
 line for that endpoint in place of `urllib3`'s per-request warnings, but the TLS
 risk is still there.
@@ -380,8 +412,8 @@ under `/s3mirror/vX.Y/`. If you change a flag, a config key, a log line or what 
 deleted, update the matching pages in the same change. `tests/test_docs.py` fails
 until the CLI reference page lists exactly the flags the parser accepts.
 
-Contributions are welcome. Checksum-aware change detection, mirroring metadata,
-tags or storage class, and notes on particular providers would all be useful. Keep
+Contributions are welcome. Mirroring tags or storage class, and notes on
+particular providers, would be useful. Keep
 pull requests focused, run the checks above, and say plainly if a change affects
 deletion, safety or compatibility.
 

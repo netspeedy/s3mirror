@@ -13,10 +13,13 @@ Features:
 """
 
 import argparse
+import base64
 import difflib
+import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -65,8 +68,25 @@ DEFAULT_CONFIG = {
     },
     "sync": {
         "delete_extraneous": True,
+        "include_buckets": [],
         "exclude_buckets": [],
+        "compare": "etag",
+        "verify_checksums": True,
     },
+}
+
+COMPARE_MODES = ("etag", "size")
+
+# Environment variables that override the config file's endpoints and keys, so the
+# keys can come from a secret store instead of a file on disk.
+ENVIRONMENT = {
+    f"S3MIRROR_{side.upper()}_{name}": (side, key)
+    for side in ("source", "destination")
+    for name, key in (
+        ("ENDPOINT_URL", "endpoint_url"),
+        ("ACCESS_KEY_ID", "aws_access_key_id"),
+        ("SECRET_ACCESS_KEY", "aws_secret_access_key"),
+    )
 }
 
 
@@ -96,12 +116,36 @@ def redact_key_id(value):
     return f"{value[:4]}...{value[-4:]}"
 
 
-# S3's multipart upload limits. s3transfer can only keep an upload within them when
-# it knows the object's size, and s3mirror streams each object without one, so
+# S3's upload limits. s3transfer can only keep an upload within them when it knows
+# the object's size, and s3mirror streams each object without one, so
 # part_size_for() picks the part size per object instead.
+MIB = 1024**2
 MAX_PARTS = 10_000
-MIN_PART_SIZE = 5 * 1024**2
+MIN_PART_SIZE = 5 * MIB
 MAX_PART_SIZE = 5 * 1024**3
+MAX_PUT_SIZE = 5 * 1024**3
+
+COPY_ATTEMPTS = 3
+RETRY_DELAY = 1.0
+
+# What copy_object() returns for a copy that worked.
+VERIFIED = "verified"
+UNVERIFIED = "unverified"
+UNCHECKED = "unchecked"
+
+# The object metadata s3mirror copies, as boto3 names it, with the HTTP header each
+# one is sent as. User metadata, the x-amz-meta-* headers, is copied as well.
+METADATA_HEADERS = {
+    "CacheControl": "Cache-Control",
+    "ContentDisposition": "Content-Disposition",
+    "ContentEncoding": "Content-Encoding",
+    "ContentLanguage": "Content-Language",
+    "ContentType": "Content-Type",
+    "Expires": "Expires",
+    "WebsiteRedirectLocation": "x-amz-website-redirect-location",
+}
+
+ETAG_PATTERN = re.compile(r"([0-9a-f]{32})(?:-([1-9][0-9]*))?")
 
 
 def part_size_for(object_size: int, configured: int) -> int:
@@ -113,8 +157,140 @@ def part_size_for(object_size: int, configured: int) -> int:
     part_size = max(configured, MIN_PART_SIZE)
     needed = -(-object_size // MAX_PARTS)
     if needed > part_size:
-        part_size = -(-needed // 1024**2) * 1024**2
+        part_size = -(-needed // MIB) * MIB
     return min(part_size, MAX_PART_SIZE)
+
+
+def normalise_etag(etag: Optional[str]) -> str:
+    """An ETag without its quotes, in lower case, so two of them can be compared."""
+    return (etag or "").strip().strip('"').lower()
+
+
+def parse_etag(etag: str) -> Tuple[Optional[str], Optional[int]]:
+    """Split an MD5-style ETag into its hex digest and its part count.
+
+    A plain ETag, the MD5 of the content, has no part count. A multipart one ends in
+    -N. Anything else, such as an encrypted object's ETag on AWS, gives (None, None).
+    """
+    match = ETAG_PATTERN.fullmatch(normalise_etag(etag))
+    if not match:
+        return None, None
+    return match.group(1), int(match.group(2)) if match.group(2) else None
+
+
+def source_part_size(size: int, parts: int) -> Optional[int]:
+    """The part size a multipart object was most likely uploaded with, or None.
+
+    Every part but the last has the same size P, so (parts - 1) * P < size <=
+    parts * P, and S3 needs P to be at least 5 MiB unless there's one part. A
+    power-of-two number of MiB in that range wins, since at most one fits when there
+    are two or more parts; otherwise the smallest whole number of MiB that fits.
+    """
+    if parts == 1:
+        return size if size <= MAX_PART_SIZE else None
+    low = max(-(-size // parts), MIN_PART_SIZE)
+    high = min(-(-size // (parts - 1)) - 1, MAX_PART_SIZE)
+    whole_mib = range(-(-low // MIB), high // MIB + 1)
+    for mib in whole_mib:
+        if mib & (mib - 1) == 0:
+            return mib * MIB
+    return whole_mib[0] * MIB if whole_mib else None
+
+
+def multipart_etag(part_digests: List[bytes]) -> str:
+    """The ETag S3 gives a multipart upload of parts with these MD5 digests."""
+    return f"{hashlib.md5(b''.join(part_digests)).hexdigest()}-{len(part_digests)}"
+
+
+def content_md5(hex_digest: str) -> str:
+    """An MD5 hex digest as the base64 value the Content-MD5 header takes."""
+    return base64.b64encode(bytes.fromhex(hex_digest)).decode("ascii")
+
+
+def metadata_of(response: dict) -> dict:
+    """The metadata s3mirror copies, from a HeadObject response, as upload arguments."""
+    found = {name: response[name] for name in METADATA_HEADERS if response.get(name)}
+    if response.get("Metadata"):
+        found["Metadata"] = response["Metadata"]
+    return found
+
+
+def metadata_differences(source: dict, destination: dict) -> List[str]:
+    """The headers whose values differ between two metadata_of() results."""
+    differ = [
+        header
+        for name, header in METADATA_HEADERS.items()
+        if source.get(name) != destination.get(name)
+    ]
+    src_user = source.get("Metadata", {})
+    dest_user = destination.get("Metadata", {})
+    differ += [
+        f"x-amz-meta-{name}"
+        for name in sorted(set(src_user) | set(dest_user))
+        if src_user.get(name) != dest_user.get(name)
+    ]
+    return differ
+
+
+def part_lengths(size: int, part_size: int) -> List[int]:
+    """The length of each part when `size` bytes are split into `part_size` parts."""
+    if size == 0:
+        return [0]
+    full, rest = divmod(size, part_size)
+    return [part_size] * full + ([rest] if rest else [])
+
+
+class CopyCheckFailed(Exception):
+    """A copy that didn't read or write what it should have."""
+
+
+class ChecksumMismatch(CopyCheckFailed):
+    """A copy whose MD5 or ETag didn't come out as the source's."""
+
+
+def digest_error(err: Exception) -> bool:
+    """Whether a failed copy was refused over its MD5, by s3mirror or the store."""
+    if isinstance(err, ChecksumMismatch):
+        return True
+    if isinstance(err, botocore.exceptions.ClientError):
+        return err.response.get("Error", {}).get("Code") in {
+            "BadDigest",
+            "InvalidDigest",
+        }
+    return False
+
+
+class HashingReader:  # pylint: disable=too-few-public-methods
+    """Wraps a source body for a streamed PUT, hashing and counting what's read.
+
+    It has no seek(), so botocore never tries to rewind it: a retry reopens the
+    source instead.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.md5 = hashlib.md5()
+        self.length = 0
+
+    def read(self, amt=None):
+        """Read up to amt bytes, or the rest with no amt."""
+        data = self._stream.read(amt if amt is not None and amt >= 0 else None)
+        self.md5.update(data)
+        self.length += len(data)
+        return data
+
+
+def read_part(stream, size: int) -> bytearray:
+    """Read exactly `size` bytes from a source body into memory."""
+    buffer = bytearray(size)
+    view = memoryview(buffer)
+    filled = 0
+    while filled < size:
+        count = stream.readinto(view[filled:])
+        if not count:
+            raise CopyCheckFailed(f"the source ended {size - filled} bytes early")
+        filled += count
+    return buffer
 
 
 class StopRequested(BaseException):
@@ -185,10 +361,12 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.max_concurrency = perf["max_concurrency"]
         self.max_pool_connections = perf["max_pool_connections"]
 
-        self.transfer_config = self._transfer_config(self.multipart_chunksize)
-
-        self.delete_extraneous = config["sync"]["delete_extraneous"]
-        self.exclude_buckets = set(config["sync"]["exclude_buckets"])
+        sync = config["sync"]
+        self.delete_extraneous = sync["delete_extraneous"]
+        self.include_buckets = list(dict.fromkeys(sync["include_buckets"]))
+        self.exclude_buckets = set(sync["exclude_buckets"])
+        self.compare = sync["compare"]
+        self.verify_checksums = sync["verify_checksums"]
 
         self.logger.debug("=" * 70)
         self.logger.debug("INITIALIZATION")
@@ -220,6 +398,8 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.logger.debug("Max concurrency: %d", self.max_concurrency)
         self.logger.debug("Connection pool: %d", self.max_pool_connections)
         self.logger.debug("Delete extraneous: %s", self.delete_extraneous)
+        self.logger.debug("Compare: %s", self.compare)
+        self.logger.debug("Verify checksums: %s", self.verify_checksums)
         self.logger.debug("")
 
         self.source_client = self._create_client(config["source"], "SOURCE")
@@ -231,11 +411,26 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             "buckets_created": 0,
             "buckets_skipped": 0,
             "objects_copied": 0,
+            "objects_unverified": 0,
             "objects_deleted": 0,
+            "objects_checked": 0,
             "bytes_transferred": 0,
             "errors": 0,
             "start_time": time.time(),
         }
+        self.differences = {
+            "missing_buckets": 0,
+            "missing": 0,
+            "extra": 0,
+            "size": 0,
+            "etag": 0,
+            "metadata": 0,
+        }
+
+    @property
+    def named_buckets(self) -> List[str]:
+        """The buckets named with --bucket or include_buckets, minus exclusions."""
+        return [b for b in self.include_buckets if b not in self.exclude_buckets]
 
     def _transfer_config(self, part_size: int) -> TransferConfig:
         return TransferConfig(
@@ -267,12 +462,23 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         executor.shutdown(wait=True)
 
     def _create_client(self, endpoint_config: dict, label: str):
+        s3_options = {"addressing_style": "path"}
+        url = str(endpoint_config["endpoint_url"] or "").lower()
+        if self.verify_checksums and label == "DESTINATION" and url.startswith("http:"):
+            # Over plain HTTP, SigV4 hashes the body before sending it, which needs a
+            # body it can rewind, and a streamed copy can't be. Content-MD5 covers
+            # the body instead.
+            s3_options["payload_signing_enabled"] = False
         boto_config = Config(
             signature_version="s3v4",
-            s3={"addressing_style": "path"},
+            s3=s3_options,
             max_pool_connections=self.max_pool_connections,
             retries={"max_attempts": 3, "mode": "adaptive"},
             tcp_keepalive=True,
+            # Content-MD5 does the integrity checking. botocore's own CRC checksums
+            # go in aws-chunked trailers, which not every S3-compatible store takes.
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
         )
 
         self.logger.debug("Creating %s client...", label)
@@ -292,6 +498,9 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.logger.debug("=" * 70)
         self.logger.debug("CONNECTION VERIFICATION")
         self.logger.debug("=" * 70)
+
+        if self.include_buckets:
+            return self._check_named_buckets()
 
         # Test source
         self.logger.debug("Testing SOURCE: %s", self.config["source"]["endpoint_url"])
@@ -353,19 +562,89 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.logger.debug("")
         return True
 
-    def get_source_buckets(self) -> Optional[List[str]]:
-        """Return the source's bucket names, or None if they couldn't be listed."""
-        try:
-            response = self.source_client.list_buckets()
-        except (
-            botocore.exceptions.BotoCoreError,
-            botocore.exceptions.ClientError,
-        ) as err:
-            self.logger.error("Failed to list source buckets: %s", err)
-            self.stats["errors"] += 1
-            return None
+    def _check_named_buckets(self) -> bool:
+        """The connection check when buckets are named: HeadBucket, never ListBuckets.
 
-        all_buckets = [b["Name"] for b in response["Buckets"]]
+        A key scoped to the named buckets usually can't list the others. Each named
+        bucket must be on the source, and on the destination it must either be there
+        or answer a clean 404, so it can be created.
+        """
+        source_ok = True
+        for bucket in self.named_buckets:
+            exists, err = self._bucket_state(self.source_client, bucket)
+            if exists is False:
+                self.logger.error("✗ Source bucket not found: %s", bucket)
+            elif exists is None:
+                self.logger.error(
+                    "✗ Source bucket %s can't be checked: %s", bucket, err
+                )
+            source_ok = source_ok and bool(exists)
+        if source_ok:
+            self.logger.info(
+                "✓ Source connected successfully (%d named buckets found)",
+                len(self.named_buckets),
+            )
+
+        dest_ok = True
+        present = 0
+        for bucket in self.named_buckets:
+            exists, err = self._bucket_state(self.dest_client, bucket)
+            if exists is None:
+                self.logger.error(
+                    "✗ Destination bucket %s can't be checked: %s", bucket, err
+                )
+                dest_ok = False
+            present += bool(exists)
+        if dest_ok:
+            self.logger.info(
+                "✓ Destination connected successfully (%d of %d named buckets there)",
+                present,
+                len(self.named_buckets),
+            )
+        self.logger.debug("")
+        return source_ok and dest_ok
+
+    @staticmethod
+    def _bucket_state(
+        client, bucket: str
+    ) -> Tuple[Optional[bool], Optional[Exception]]:
+        """HeadBucket: (True, None) if the bucket's there, (False, err) for a 404.
+
+        Anything else, such as a 403 for a bucket the key can't see, is (None, err),
+        because acting on it would be a guess.
+        """
+        try:
+            client.head_bucket(Bucket=bucket)
+            return True, None
+        except botocore.exceptions.ClientError as err:
+            error = err.response.get("Error", {})
+            status = err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if status == 404 or error.get("Code") in {"404", "NoSuchBucket"}:
+                return False, err
+            return None, err
+        except botocore.exceptions.BotoCoreError as err:
+            return None, err
+
+    def get_source_buckets(self) -> Optional[List[str]]:
+        """Return the source's bucket names, or None if they couldn't be listed.
+
+        Named buckets are returned as they are, already checked by the connection
+        check, without listing the source's buckets.
+        """
+        if self.include_buckets:
+            all_buckets = self.include_buckets
+        else:
+            try:
+                response = self.source_client.list_buckets()
+            except (
+                botocore.exceptions.BotoCoreError,
+                botocore.exceptions.ClientError,
+            ) as err:
+                self.logger.error("Failed to list source buckets: %s", err)
+                self.stats["errors"] += 1
+                return None
+            all_buckets = [b["Name"] for b in response["Buckets"]]
+
         buckets = [b for b in all_buckets if b not in self.exclude_buckets]
 
         if self.exclude_buckets:
@@ -386,19 +665,10 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         credential can't see, returns None, because creating a bucket on the strength
         of it would be a guess.
         """
-        try:
-            self.dest_client.head_bucket(Bucket=bucket_name)
-            return True
-        except botocore.exceptions.ClientError as err:
-            error = err.response.get("Error", {})
-            status = err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if status == 404 or error.get("Code") in {"404", "NoSuchBucket"}:
-                return False
+        exists, err = self._bucket_state(self.dest_client, bucket_name)
+        if exists is None:
             self.logger.error("  ✗ Failed to check bucket on destination: %s", err)
-            return None
-        except botocore.exceptions.BotoCoreError as err:
-            self.logger.error("  ✗ Failed to check bucket on destination: %s", err)
-            return None
+        return exists
 
     def create_bucket(self, bucket_name: str) -> bool:
         """Create bucket on destination, in the destination client's region."""
@@ -430,13 +700,13 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def list_objects(
         self, client, bucket_name: str, label: str
-    ) -> Optional[Dict[str, int]]:
-        """List every object in a bucket as {key: size}.
+    ) -> Optional[Dict[str, Tuple[int, str]]]:
+        """List every object in a bucket as {key: (size, ETag)}.
 
         Returns None if the listing didn't complete, which is never the same as an
         empty bucket: a partial listing would make the missing keys look extraneous.
         """
-        objects: Dict[str, int] = {}
+        objects: Dict[str, Tuple[int, str]] = {}
         page_count = 0
         self.logger.debug("  Listing %s objects...", label)
         try:
@@ -444,7 +714,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             for page in paginator.paginate(Bucket=bucket_name):
                 page_count += 1
                 for obj in page.get("Contents", []):
-                    objects[obj["Key"]] = obj["Size"]
+                    objects[obj["Key"]] = (obj["Size"], normalise_etag(obj.get("ETag")))
         except (
             botocore.exceptions.BotoCoreError,
             botocore.exceptions.ClientError,
@@ -464,7 +734,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         )
 
         if objects:
-            sizes = list(objects.values())
+            sizes = [size for size, _ in objects.values()]
             total_size = sum(sizes)
             avg_size = total_size / len(sizes)
             self.logger.debug("    Total size: %s", self._format_bytes(total_size))
@@ -474,48 +744,215 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
         return objects
 
-    def copy_object(self, bucket: str, key: str, size: int) -> bool:
-        """Transfer single object from source to destination."""
-        body = None
-        try:
-            transfer_config = self.transfer_config
-            part_size = part_size_for(size, self.multipart_chunksize)
-            if part_size != self.multipart_chunksize:
-                transfer_config = self._transfer_config(part_size)
-                if size >= self.multipart_threshold:
-                    self.logger.debug(
-                        "    Using %s parts for %s [%s]",
-                        self._format_bytes(part_size),
-                        key,
-                        self._format_bytes(size),
-                    )
+    def copy_object(self, bucket: str, key: str) -> Optional[str]:
+        """Copy one object, returning VERIFIED, UNVERIFIED or UNCHECKED, or None.
 
-            response = self.source_client.get_object(Bucket=bucket, Key=key)
-            body = response["Body"]
-
-            self.dest_client.upload_fileobj(
-                body,
-                bucket,
-                key,
-                Config=transfer_config,
-            )
+        botocore can't retry an upload whose body is a stream it has partly sent, so
+        a failed attempt reopens the source and starts the object again.
+        """
+        for attempt in range(1, COPY_ATTEMPTS + 1):
+            try:
+                outcome, size = self._copy_once(bucket, key)
+            except Exception as err:  # pylint: disable=broad-except
+                if attempt == COPY_ATTEMPTS:
+                    self.logger.error("    ✗ Failed to copy %s: %s", key, err)
+                    if self.verify_checksums and digest_error(err):
+                        self.logger.error(
+                            "      If this store's ETags aren't MD5s of the content, "
+                            "set sync.verify_checksums to false"
+                        )
+                    return None
+                self.logger.warning(
+                    "    Retrying %s (attempt %d of %d): %s",
+                    key,
+                    attempt + 1,
+                    COPY_ATTEMPTS,
+                    err,
+                )
+                time.sleep(RETRY_DELAY * attempt)
+                continue
 
             with self._stats_lock:
                 self.stats["bytes_transferred"] += size
+            self.logger.debug("    ✓ %s [%s]", key, self._format_bytes(size))
+            return outcome
+        return None
 
-            size_str = self._format_bytes(size)
-            if size >= self.multipart_threshold:
-                self.logger.debug("    ✓ %s [%s] (multipart)", key, size_str)
-            else:
-                self.logger.debug("    ✓ %s [%s]", key, size_str)
+    def _copy_once(self, bucket: str, key: str) -> Tuple[str, int]:
+        """One attempt at copying an object, returning how it was checked and its size.
 
-            return True
-        except Exception as err:  # pylint: disable=broad-except
-            self.logger.error("    ✗ Failed to copy %s: %s", key, err)
-            return False
+        The size, ETag and metadata come from HeadObject, because some stores, RustFS
+        among them, leave x-amz-website-redirect-location out of GetObject. The GET
+        asks for that ETag, so an object that changes in between fails the attempt
+        rather than being copied with the old version's metadata.
+        """
+        head = self.source_client.head_object(Bucket=bucket, Key=key)
+        size = head["ContentLength"]
+        etag = head.get("ETag")
+        extra = metadata_of(head)
+        if head.get("ExpiresString") and "Expires" not in extra:
+            self.logger.warning(
+                "    ⚠ %s: its Expires header, %r, isn't a date, so it isn't copied",
+                key,
+                head["ExpiresString"],
+            )
+        condition = {"IfMatch": etag} if etag else {}
+        body = self.source_client.get_object(Bucket=bucket, Key=key, **condition)
+        body = body["Body"]
+        try:
+            if not self.verify_checksums:
+                part_size = part_size_for(size, self.multipart_chunksize)
+                self.dest_client.upload_fileobj(
+                    body,
+                    bucket,
+                    key,
+                    ExtraArgs=extra,
+                    Config=self._transfer_config(part_size),
+                )
+                return UNCHECKED, size
+            return self._copy_checked(bucket, key, body, size, etag, extra), size
         finally:
-            if body is not None:
-                body.close()
+            body.close()
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def _copy_checked(self, bucket, key, body, size: int, etag, extra: dict) -> str:
+        """Copy so the destination keeps the source's ETag, checking it end to end."""
+        source_etag = normalise_etag(etag)
+        md5, parts = parse_etag(source_etag)
+        if md5 and parts is None:
+            if size <= MAX_PUT_SIZE:
+                self._put_checked(bucket, key, body, size, md5, extra)
+                return VERIFIED
+            self._multipart_checked(
+                bucket,
+                key,
+                body,
+                part_lengths(size, part_size_for(size, self.multipart_chunksize)),
+                extra,
+                whole_md5=md5,
+            )
+            self.logger.warning(
+                "    ⚠ %s is over 5 GiB, too big for one PUT, so its copy has a "
+                "multipart ETag; its MD5 matched the source's",
+                key,
+            )
+            return VERIFIED
+
+        part_size = source_part_size(size, parts) if parts else None
+        if part_size is None:
+            part_size = part_size_for(size, self.multipart_chunksize)
+        copied = self._multipart_checked(
+            bucket, key, body, part_lengths(size, part_size), extra
+        )
+        if copied == source_etag:
+            return VERIFIED
+        reason = (
+            "its part sizes couldn't be worked out"
+            if parts
+            else "its ETag isn't an MD5"
+        )
+        self.logger.warning(
+            "    ⚠ %s: copied, but %s, so the copy isn't verified against the "
+            "source (source ETag %s, copy %s)",
+            key,
+            reason,
+            source_etag,
+            copied,
+        )
+        return UNVERIFIED
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def _put_checked(self, bucket, key, body, size: int, md5: str, extra) -> None:
+        """Stream the body in one PUT whose Content-MD5 is the source's ETag."""
+        reader = HashingReader(body)
+        response = self.dest_client.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=reader,
+            ContentLength=size,
+            ContentMD5=content_md5(md5),
+            **extra,
+        )
+        read = reader.md5.hexdigest()
+        if reader.length != size or read != md5:
+            raise ChecksumMismatch(
+                f"read {reader.length} bytes with MD5 {read} from the source, whose "
+                f"ETag is {md5}"
+            )
+        stored = normalise_etag(response.get("ETag"))
+        if stored != md5:
+            raise ChecksumMismatch(
+                f"the destination's ETag is {stored}, not the source's {md5}"
+            )
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
+    def _multipart_checked(
+        self, bucket, key, body, lengths: List[int], extra, whole_md5=None
+    ) -> str:
+        """Upload the body in parts of these lengths, each sent with its Content-MD5.
+
+        Returns the copy's ETag once it's checked against the one its parts give.
+        With whole_md5, the content's MD5 has to match it before the upload is
+        completed.
+        """
+        upload_id = self.dest_client.create_multipart_upload(
+            Bucket=bucket, Key=key, **extra
+        )["UploadId"]
+        try:
+            whole = hashlib.md5()
+            digests: List[bytes] = []
+            parts = []
+            for number, length in enumerate(lengths, 1):
+                data = read_part(body, length)
+                digest = hashlib.md5(data)
+                if whole_md5:
+                    whole.update(data)
+                response = self.dest_client.upload_part(
+                    Bucket=bucket,
+                    Key=key,
+                    UploadId=upload_id,
+                    PartNumber=number,
+                    Body=data,
+                    ContentMD5=content_md5(digest.hexdigest()),
+                )
+                del data
+                if normalise_etag(response.get("ETag")) != digest.hexdigest():
+                    raise ChecksumMismatch(
+                        f"part {number}'s ETag at the destination isn't its MD5"
+                    )
+                digests.append(digest.digest())
+                parts.append({"PartNumber": number, "ETag": response["ETag"]})
+            if whole_md5 and whole.hexdigest() != whole_md5:
+                raise ChecksumMismatch(
+                    f"read MD5 {whole.hexdigest()} from the source, whose ETag is "
+                    f"{whole_md5}"
+                )
+            response = self.dest_client.complete_multipart_upload(
+                Bucket=bucket,
+                Key=key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+            )
+        except BaseException:
+            self._abort_upload(bucket, key, upload_id)
+            raise
+        expected = multipart_etag(digests)
+        stored = normalise_etag(response.get("ETag"))
+        if stored != expected:
+            raise ChecksumMismatch(
+                f"the destination's ETag is {stored}, not {expected} as its parts give"
+            )
+        return stored
+
+    def _abort_upload(self, bucket: str, key: str, upload_id: str) -> None:
+        try:
+            self.dest_client.abort_multipart_upload(
+                Bucket=bucket, Key=key, UploadId=upload_id
+            )
+        except Exception as err:  # pylint: disable=broad-except
+            self.logger.warning(
+                "    ⚠ Couldn't abort the multipart upload of %s: %s", key, err
+            )
 
     def delete_object(self, bucket: str, key: str) -> bool:
         """Remove object from destination."""
@@ -550,29 +987,37 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def _calculate_differences(
         self,
-        src_objects: Dict[str, int],
-        dest_objects: Dict[str, int],
+        src_objects: Dict[str, Tuple[int, str]],
+        dest_objects: Dict[str, Tuple[int, str]],
     ) -> Tuple[List[Tuple[str, int]], Set[str], int]:
         """Determine what to copy and delete, and total bytes to copy."""
         to_copy: List[Tuple[str, int]] = []
         to_delete: Set[str] = set()
         total_copy_bytes = 0
 
-        for key, size in src_objects.items():
+        for key, (size, etag) in src_objects.items():
             if key not in dest_objects:
                 to_copy.append((key, size))
                 total_copy_bytes += size
                 self.logger.debug(
                     "    New file: %s (%s)", key, self._format_bytes(size)
                 )
-            elif dest_objects[key] != size:
+                continue
+            dest_size, dest_etag = dest_objects[key]
+            if dest_size != size:
                 to_copy.append((key, size))
                 total_copy_bytes += size
                 self.logger.debug(
                     "    Changed: %s (src:%s != dst:%s)",
                     key,
                     self._format_bytes(size),
-                    self._format_bytes(dest_objects[key]),
+                    self._format_bytes(dest_size),
+                )
+            elif self.compare == "etag" and dest_etag != etag:
+                to_copy.append((key, size))
+                total_copy_bytes += size
+                self.logger.debug(
+                    "    Changed: %s (ETag src:%s != dst:%s)", key, etag, dest_etag
                 )
 
         if self.delete_extraneous:
@@ -601,30 +1046,34 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         copy_start = time.time()
         success = 0
         failed = 0
+        unverified = 0
 
         with self._workers() as executor:
             futures = {
-                executor.submit(self.copy_object, bucket_name, key, size): (key, size)
-                for key, size in to_copy
+                executor.submit(self.copy_object, bucket_name, key): key
+                for key, _ in to_copy
             }
 
             completed = 0
             for future in as_completed(futures):
                 completed += 1
-                if future.result():
+                outcome = future.result()
+                if outcome:
                     success += 1
                     self.stats["objects_copied"] += 1
+                    if outcome == UNVERIFIED:
+                        unverified += 1
+                        self.stats["objects_unverified"] += 1
                 else:
                     failed += 1
                     self.stats["errors"] += 1
 
                 if completed % 50 == 0:
-                    progress_pct = (completed / len(to_copy)) * 100
                     self.logger.debug(
                         "  Progress: %d/%d (%.0f%%) - %d ok, %d failed",
                         completed,
                         len(to_copy),
-                        progress_pct,
+                        completed / len(to_copy) * 100,
                         success,
                         failed,
                     )
@@ -637,6 +1086,10 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             copy_duration,
             self._format_bytes(int(throughput)),
         )
+        if unverified > 0:
+            self.logger.warning(
+                "  ⚠ %d copies not verified against the source", unverified
+            )
         if failed > 0:
             self.logger.warning("  ⚠ %d objects failed to copy", failed)
 
@@ -773,6 +1226,163 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         for idx, bucket in enumerate(buckets, 1):
             self.sync_bucket(bucket, idx, len(buckets))
 
+    def verify_all_buckets(self, check_metadata: bool) -> None:
+        """Compare every selected bucket on both sides, writing nothing."""
+        buckets = self.get_source_buckets()
+        if not buckets:
+            if buckets is not None:
+                self.logger.warning("No buckets found to verify")
+            return
+
+        self.logger.info("")
+        self.logger.info("Verifying %d bucket(s); nothing is written", len(buckets))
+        for idx, bucket in enumerate(buckets, 1):
+            self.verify_bucket(bucket, idx, len(buckets), check_metadata)
+
+    def verify_bucket(
+        self, bucket: str, bucket_num: int, total_buckets: int, check_metadata: bool
+    ) -> None:
+        """Report what differs between one bucket's source and destination."""
+        self.logger.info("")
+        self.logger.info("=" * 70)
+        self.logger.info("[%d/%d]: %s", bucket_num, total_buckets, bucket)
+        self.logger.info("=" * 70)
+
+        exists = self.bucket_exists(bucket)
+        src = (
+            None
+            if exists is None
+            else self.list_objects(self.source_client, bucket, "source")
+        )
+        dest: Optional[Dict[str, Tuple[int, str]]] = {}
+        if src is not None and exists:
+            dest = self.list_objects(self.dest_client, bucket, "destination")
+        if src is None or dest is None:
+            self.logger.warning("  Skipping bucket: it couldn't be checked in full")
+            self.stats["buckets_skipped"] += 1
+            self.stats["errors"] += 1
+            return
+
+        self.logger.info("  Source: %d objects", len(src))
+        if exists:
+            self.logger.info("  Destination: %d objects", len(dest))
+        else:
+            self.logger.warning("  ✗ Bucket missing on the destination")
+            self.differences["missing_buckets"] += 1
+
+        common = [key for key in src if key in dest]
+        size = self._format_bytes
+        found = {
+            "missing": [key for key in src if key not in dest],
+            "extra": [key for key in dest if key not in src],
+            "size": [
+                f"{key} (src:{size(src[key][0])} != dst:{size(dest[key][0])})"
+                for key in common
+                if src[key][0] != dest[key][0]
+            ],
+            "etag": [
+                f"{key} (src:{src[key][1]} != dst:{dest[key][1]})"
+                for key in common
+                if self.compare == "etag"
+                and src[key][0] == dest[key][0]
+                and src[key][1] != dest[key][1]
+            ],
+            "metadata": (
+                self._metadata_differences(bucket, common) if check_metadata else []
+            ),
+        }
+        descriptions = {
+            "missing": "missing on the destination",
+            "extra": "only on the destination",
+            "size": "with a different size",
+            "etag": "with a different ETag",
+            "metadata": "with different metadata",
+        }
+        for kind, lines in found.items():
+            self.differences[kind] += len(lines)
+            self._report_differences(descriptions[kind], sorted(lines))
+
+        if exists and not any(found.values()):
+            self.logger.info("  ✓ Destination matches")
+        self.stats["buckets_processed"] += 1
+        self.stats["objects_checked"] += len(src)
+
+    def _report_differences(self, description: str, lines: List[str]) -> None:
+        """Log how many of one kind of difference, the first five, then the rest."""
+        if not lines:
+            return
+        self.logger.warning("  ✗ %d %s", len(lines), description)
+        for line in lines[:5]:
+            self.logger.warning("    - %s", line)
+        if len(lines) > 5:
+            self.logger.warning("    ... and %d more", len(lines) - 5)
+            for line in lines[5:]:
+                self.logger.debug("    - %s", line)
+
+    def _metadata_differences(self, bucket: str, keys: List[str]) -> List[str]:
+        """HEAD each key on both sides, returning the keys whose metadata differs."""
+
+        def compare(key: str) -> Optional[str]:
+            try:
+                src = self.source_client.head_object(Bucket=bucket, Key=key)
+                dest = self.dest_client.head_object(Bucket=bucket, Key=key)
+            except (
+                botocore.exceptions.BotoCoreError,
+                botocore.exceptions.ClientError,
+            ) as err:
+                self.logger.error(
+                    "    ✗ Failed to read the metadata of %s: %s", key, err
+                )
+                with self._stats_lock:
+                    self.stats["errors"] += 1
+                return None
+            differ = metadata_differences(metadata_of(src), metadata_of(dest))
+            return f"{key} ({', '.join(differ)})" if differ else None
+
+        self.logger.debug("  Comparing metadata of %d objects...", len(keys))
+        with self._workers() as executor:
+            results = executor.map(compare, keys)
+            return [line for line in results if line]
+
+    def print_verify_summary(self, check_metadata: bool) -> bool:
+        """Log the verify result as one line, returning whether everything matched."""
+        found = sum(self.differences.values())
+        if self.stats["errors"]:
+            result = "INCOMPLETE"
+        elif found:
+            result = "MISMATCH"
+        else:
+            result = "MATCH"
+        counts = dict(self.differences)
+        if self.compare != "etag":
+            counts["etag"] = "-"
+        if not check_metadata:
+            counts["metadata"] = "-"
+        line = " ".join(
+            [
+                f"Verify: {result}",
+                f"buckets={self.stats['buckets_processed']}",
+                f"objects={self.stats['objects_checked']}",
+                *(f"{name}={count}" for name, count in counts.items()),
+                f"errors={self.stats['errors']}",
+            ]
+        )
+
+        self.logger.info("")
+        self.logger.info("=" * 70)
+        self.logger.info("VERIFY SUMMARY")
+        self.logger.info("=" * 70)
+        duration = time.time() - self.stats["start_time"]
+        self.logger.info(
+            "Duration: %.1fs (%s)", duration, self._format_duration(duration)
+        )
+        if result == "MATCH":
+            self.logger.info("%s", line)
+        else:
+            self.logger.error("%s", line)
+        self.logger.info("=" * 70)
+        return result == "MATCH"
+
     def print_summary(self) -> None:
         """Generate and log final summary report."""
         duration = time.time() - self.stats["start_time"]
@@ -800,6 +1410,11 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.logger.info("")
         self.logger.info("Objects:")
         self.logger.info("  - Copied:    %d", self.stats["objects_copied"])
+        if self.stats["objects_unverified"] > 0:
+            self.logger.warning(
+                "    ⚠ %d of them not verified against the source",
+                self.stats["objects_unverified"],
+            )
         self.logger.info("  - Deleted:   %d", self.stats["objects_deleted"])
         self.logger.info("")
         self.logger.info(
@@ -878,9 +1493,12 @@ class ConfigError(ValueError):
 
     def report(self, path) -> str:
         """The message for standard error: one line, or one line per problem."""
+        heading = (
+            f"Error: Invalid config in {path}" if path else "Error: Invalid config"
+        )
         if len(self.problems) == 1:
-            return f"Error: Invalid config in {path}: {self.problems[0]}"
-        return "\n  ".join([f"Error: Invalid config in {path}:", *self.problems])
+            return f"{heading}: {self.problems[0]}"
+        return "\n  ".join([f"{heading}:", *self.problems])
 
 
 def config_bool(value, name: str) -> bool:
@@ -906,17 +1524,26 @@ def _unknown_key(name: str, known) -> str:
     return problem
 
 
-def _check_endpoint(side: str, section: dict, problems: List[str]) -> None:
-    """Check one side's endpoint and credentials."""
+def _check_endpoint(
+    side: str, section: dict, problems: List[str], from_env: Dict[str, str]
+) -> None:
+    """Check one side's endpoint and credentials.
+
+    `from_env` maps a dotted key to the environment variable that set it, so a
+    problem with that value names the variable.
+    """
     for key in ("endpoint_url", "aws_access_key_id", "aws_secret_access_key"):
         value = section[key]
-        if value is not None and (not isinstance(value, str) or not value.strip()):
+        name = from_env.get(f"{side}.{key}")
+        if name and not value.strip():
+            problems.append(f"{name} is set but empty")
+        elif value is not None and (not isinstance(value, str) or not value.strip()):
             problems.append(f"{side}.{key} must be a string, or null, not {value!r}")
     url = section["endpoint_url"]
     if isinstance(url, str) and not url.lower().startswith(("http://", "https://")):
+        name = from_env.get(f"{side}.endpoint_url", f"{side}.endpoint_url")
         problems.append(
-            f"{side}.endpoint_url must be a URL starting with http:// or https://, "
-            f"not {url!r}"
+            f"{name} must be a URL starting with http:// or https://, not {url!r}"
         )
     region = section["region_name"]
     if region is not None and (not isinstance(region, str) or not region.strip()):
@@ -945,20 +1572,25 @@ def _check_verify_ssl(side: str, section: dict, problems: List[str]) -> None:
 
 
 def _check_sync(sync: dict, problems: List[str]) -> None:
-    """Read delete_extraneous strictly and check exclude_buckets is a list of names."""
-    try:
-        sync["delete_extraneous"] = config_bool(
-            sync["delete_extraneous"], "sync.delete_extraneous"
-        )
-    except ConfigError as err:
-        problems.extend(err.problems)
-    buckets = sync["exclude_buckets"]
-    if not isinstance(buckets, list) or not all(
-        isinstance(bucket, str) and bucket for bucket in buckets
-    ):
-        problems.append(
-            f"sync.exclude_buckets must be a list of bucket names, not {buckets!r}"
-        )
+    """Read the booleans strictly, and check the bucket lists and compare mode."""
+    for key in ("delete_extraneous", "verify_checksums"):
+        try:
+            sync[key] = config_bool(sync[key], f"sync.{key}")
+        except ConfigError as err:
+            problems.extend(err.problems)
+    for key in ("include_buckets", "exclude_buckets"):
+        buckets = sync[key]
+        if not isinstance(buckets, list) or not all(
+            isinstance(bucket, str) and bucket for bucket in buckets
+        ):
+            problems.append(
+                f"sync.{key} must be a list of bucket names, not {buckets!r}"
+            )
+    compare = sync["compare"]
+    if isinstance(compare, str) and compare.strip().lower() in COMPARE_MODES:
+        sync["compare"] = compare.strip().lower()
+    else:
+        problems.append(f"sync.compare must be etag or size, not {compare!r}")
 
 
 def _check_sections(config: dict, problems: List[str]) -> Dict[str, dict]:
@@ -993,7 +1625,7 @@ def _check_performance(performance: dict, problems: List[str]) -> None:
             )
 
 
-def validate_config(config: dict) -> dict:
+def validate_config(config: dict, from_env: Optional[Dict[str, str]] = None) -> dict:
     """Check the merged config, normalising the values it accepts.
 
     Raises ConfigError listing every problem, so a config that s3mirror would
@@ -1004,7 +1636,7 @@ def validate_config(config: dict) -> dict:
     sections = _check_sections(config, problems)
     for side in ("source", "destination"):
         if side in sections:
-            _check_endpoint(side, sections[side], problems)
+            _check_endpoint(side, sections[side], problems, from_env or {})
             _check_verify_ssl(side, sections[side], problems)
     if "performance" in sections:
         _check_performance(sections["performance"], problems)
@@ -1016,11 +1648,36 @@ def validate_config(config: dict) -> dict:
     return config
 
 
-def load_config(config_path: Optional[str]) -> dict:
-    """Load configuration from file or use defaults."""
-    if not config_path:
-        return deepcopy(DEFAULT_CONFIG)
+def apply_environment(config: dict, environ) -> Dict[str, str]:
+    """Set the endpoints and keys the S3MIRROR_* variables give, over the file's.
 
+    Returns which dotted keys came from which variable, so validation can name the
+    variable in a problem. A section that isn't a mapping is left for validation.
+    """
+    from_env = {}
+    for name, (side, key) in ENVIRONMENT.items():
+        if name in environ and isinstance(config.get(side), dict):
+            config[side][key] = environ[name]
+            from_env[f"{side}.{key}"] = name
+    return from_env
+
+
+def load_config(config_path: Optional[str], environ=None) -> dict:
+    """Load configuration from file or use defaults, then apply the environment."""
+    environ = os.environ if environ is None else environ
+    if config_path:
+        config = read_config_file(config_path)
+    else:
+        config = deepcopy(DEFAULT_CONFIG)
+    try:
+        return validate_config(config, apply_environment(config, environ))
+    except ConfigError as err:
+        print(err.report(config_path), file=sys.stderr)
+        sys.exit(1)
+
+
+def read_config_file(config_path: str) -> dict:
+    """The config file merged over the defaults, exiting 1 if it can't be read."""
     config_file = Path(config_path)
 
     if not config_file.exists():
@@ -1061,11 +1718,7 @@ def load_config(config_path: Optional[str]) -> dict:
         print(f"Error loading config file: {err}", file=sys.stderr)
         sys.exit(1)
 
-    try:
-        return validate_config(config)
-    except ConfigError as err:
-        print(err.report(config_path), file=sys.stderr)
-        sys.exit(1)
+    return config
 
 
 def redacted_config(config: dict) -> dict:
@@ -1081,6 +1734,13 @@ def redacted_config(config: dict) -> dict:
 def tls_verified(verify) -> bool:
     """Whether boto3 checks certificates when given this verify_ssl value."""
     return verify is None or bool(verify)
+
+
+def bucket_arg(value: str) -> str:
+    """Parse a --bucket value, which can't be empty."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must be a bucket name")
+    return value
 
 
 def positive_int(value: str) -> int:
@@ -1117,6 +1777,10 @@ Examples:
 
   # Log to file with debug console output too
   %(prog)s --config /etc/s3mirror.yaml --debug --log-file /var/log/s3mirror.log
+
+  # Mirror one bucket, then check the copy without writing anything
+  %(prog)s --config /etc/s3mirror.yaml --bucket app-data
+  %(prog)s --config /etc/s3mirror.yaml --bucket app-data --verify-metadata
         """,
     )
 
@@ -1152,9 +1816,27 @@ Examples:
         help="Number of parallel workers (default: max_workers, 20 if unset)",
     )
     parser.add_argument(
+        "--bucket",
+        action="append",
+        type=bucket_arg,
+        metavar="NAME",
+        dest="buckets",
+        help="Mirror only this bucket; repeat for more (replaces include_buckets)",
+    )
+    parser.add_argument(
         "--no-delete",
         action="store_true",
         help="Don't delete extraneous files from destination",
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Compare source and destination, writing nothing; exit 1 on a difference",
+    )
+    parser.add_argument(
+        "--verify-metadata",
+        action="store_true",
+        help="Like --verify, and compare every object's metadata too",
     )
     parser.add_argument(
         "--show-config",
@@ -1175,17 +1857,23 @@ def parse_arguments() -> argparse.Namespace:
     return build_parser().parse_args()
 
 
+def apply_flags(config: dict, args: argparse.Namespace) -> dict:
+    """Apply the flags that override config values for this run."""
+    if args.workers is not None:
+        config["performance"]["max_workers"] = args.workers
+    if args.no_delete:
+        config["sync"]["delete_extraneous"] = False
+    if args.buckets:
+        config["sync"]["include_buckets"] = args.buckets
+    return config
+
+
 def main():
     """Main application entry point."""
     args = parse_arguments()
 
-    config = load_config(args.config)
-
-    if args.workers is not None:
-        config["performance"]["max_workers"] = args.workers
-
-    if args.no_delete:
-        config["sync"]["delete_extraneous"] = False
+    config = apply_flags(load_config(args.config), args)
+    verify = args.verify or args.verify_metadata
 
     if args.show_config:
         print(json.dumps(redacted_config(config), indent=2))
@@ -1224,6 +1912,10 @@ def main():
         if not mirror.verify_connections():
             logger.error("Connection verification failed - aborting")
             sys.exit(1)
+
+        if verify:
+            mirror.verify_all_buckets(args.verify_metadata)
+            sys.exit(0 if mirror.print_verify_summary(args.verify_metadata) else 1)
 
         mirror.mirror_all_buckets()
         mirror.print_summary()

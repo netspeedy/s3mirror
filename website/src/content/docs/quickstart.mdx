@@ -71,12 +71,15 @@ s3mirror --config config.yaml --show-config
   },
   "sync": {
     "delete_extraneous": true,
-    "exclude_buckets": []
+    "include_buckets": [],
+    "exclude_buckets": [],
+    "compare": "etag",
+    "verify_checksums": true
   }
 }
 ```
 
-Note `"delete_extraneous": true` at the bottom. That's the default, and it means a normal run
+Note `"delete_extraneous": true` near the bottom. That's the default, and it means a normal run
 deletes destination objects the source doesn't have.
 
 ## Run it copy-only
@@ -199,7 +202,7 @@ have, and keep an independent copy of anything you can't lose.
 
 <NextSteps
   links={[
-    { title: "Change detection", href: "/s3mirror/how-it-works/change-detection/", description: "Why an object is copied or skipped, and what a key-and-size comparison misses." },
+    { title: "Change detection", href: "/s3mirror/how-it-works/change-detection/", description: "Why an object is copied or skipped, and what comparing keys, sizes and ETags misses." },
     { title: "Deletion", href: "/s3mirror/how-it-works/deletion/", description: "What gets removed from the destination, and the cases where that surprises people." },
     { title: "Config keys", href: "/s3mirror/reference/configuration/", description: "Every key in the four sections, with its default." },
     { title: "Exit codes", href: "/s3mirror/reference/exit-codes/", description: "What 0, 1, 2, 130 and 143 mean, and what produces each." },
