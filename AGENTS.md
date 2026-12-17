@@ -145,7 +145,13 @@
 - Workflows that commit or tag do so as `netspeedybot`
   (`45371234+netspeedybot@users.noreply.github.com`), never as
   `github-actions[bot]`. `automated-only.sh` trusts that email, so nobody
-  commits or opens pull requests as netspeedybot by hand.
+  commits or opens pull requests as netspeedybot by hand. The one exception is
+  the format commit on `main`, which Auto-format makes through GitHub's API
+  with `GITHUB_TOKEN`, so it's `github-actions[bot]`'s. Workflows never
+  `git push` a commit to `main`; they go through `github-commit.sh`.
+- Pull requests are squash-merged only. Merge commits and rebase merges are
+  off in the repository settings, because both keep each commit's own author,
+  which would let a commit naming Dependabot reach `main`.
 - Treat workflow changes as security-sensitive. Keep GitHub Actions permissions
   least-privilege and scoped to the jobs that need them.
 - Pull requests should validate code, the image build and the site without
@@ -171,13 +177,20 @@
   - When something release-bearing has landed since the last stable tag and
     `__version__` doesn't match the next version, it commits the change as
     netspeedybot (`scripts/release/update-release-metadata.sh`, subject
-    `chore(release): update release metadata for vX.Y.Z`) and stops. Lint runs
+    `chore(release): update release metadata for vX.Y.Z`) through GitHub's
+    `createCommitOnBranch` (`scripts/release/github-commit.sh`), so GitHub
+    signs it, and stops. Lint runs
     on that commit, and the run after it tags `vX.Y.Z-rc.N` and waits for
     GitHub Release and Container Image to publish the candidate.
   - If every release-bearing commit since the last stable tag came from
     Dependabot, Renovate or this repository's workflows
     (`scripts/release/automated-only.sh`), the same run then tags that commit
-    `vX.Y.Z` and waits for the stable publish workflows.
+    `vX.Y.Z` and waits for the stable publish workflows. A commit counts only
+    when GitHub signed it as well as named it: the author email is one the
+    script lists, GitHub's commits API reports the commit verified, and
+    GitHub's `web-flow` committed it, as on a squash merge. The script asks
+    GitHub through `gh`, so its step needs `GH_TOKEN`, and a commit it gets no
+    answer about counts as a person's.
   - Otherwise the candidate waits for you to run Promote Release Candidate with
     its tag, which tags the same commit `vX.Y.Z` and waits for GitHub Release,
     Container Image and Publish Homebrew Formula. It's also how to finish a
@@ -205,7 +218,10 @@
   (`scripts/release/next-release.sh` decides); `docs:`, `ci:`, `chore:` and
   `test:` aren't. `feat:` is a minor release, `!` or `BREAKING CHANGE:` a
   major, and the rest a patch. `automated-only.sh` recognises automated
-  commits by their author's noreply email, not by name. Dependabot titles
+  commits by their author's noreply email, not by name, and only when GitHub
+  made and signed them; anyone who can push can type a bot's email into a
+  commit. It's byte-identical to the copies in the other netspeedy release
+  repositories; change them together. Dependabot titles
   Python and base-image updates `deps:`, so they release themselves, while
   Actions updates are `ci:` and website updates `chore:`.
 - Dependabot checks the Python packages, the base image, the Actions and the
