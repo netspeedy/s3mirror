@@ -127,3 +127,29 @@ def test_the_source_part_size_is_worked_out_from_size_and_count(size, parts, exp
 def test_no_part_size_is_given_when_none_could_have_been_used(size, parts):
     """S3 caps a part at 5 GiB, and only the last may be under 5 MiB."""
     assert s3mirror.source_part_size(size, parts) is None
+
+
+class ReadOnlyBody:  # pylint: disable=too-few-public-methods
+    """A source body with read() and nothing else, as older botocore's StreamingBody is."""
+
+    def __init__(self, data: bytes, piece: int):
+        self._data = data
+        self._piece = piece
+
+    def read(self, amt=None):
+        """Return up to amt bytes, and never more than one piece."""
+        amt = self._piece if amt is None else min(amt, self._piece)
+        chunk, self._data = self._data[:amt], self._data[amt:]
+        return chunk
+
+
+def test_a_part_is_read_from_a_body_that_has_only_read():
+    """Debian 13's botocore 1.37 has no readinto(), which broke every multipart copy.
+
+    The part comes back whole from uneven reads, and the next part's bytes are left.
+    """
+    data = bytes(range(256)) * 9000
+    body = ReadOnlyBody(data + b"next part", piece=4097)
+
+    assert s3mirror.read_part(body, len(data)) == data
+    assert body.read(9) == b"next part"
