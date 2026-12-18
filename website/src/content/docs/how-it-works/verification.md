@@ -26,11 +26,14 @@ the same size. S3 can't say what part size an object was uploaded with, so s3mir
 every part but the last has the same size, which narrows it to a range, and within that range it
 takes a power-of-two number of MiB if one fits, otherwise the smallest whole number of MiB, never
 under S3's 5 MiB minimum. 64 MiB, 512 MiB and the 8 MiB most S3 tools use are all found exactly.
-Each part is read into memory and sent with its own `Content-MD5`, and once the upload is complete,
-the copy's ETag has to be the one its parts give.
+Each part is streamed from a ranged `GetObject` that also asks for the source's ETag. S3 wants a
+part's `Content-MD5` before its body, which s3mirror can't know without reading the part first, so
+it hashes the part on the way through and checks the ETag the destination gives it, which is the
+part's MD5. Once the upload is complete, the copy's ETag has to be the one its parts give.
 
-A copy that fails any of these checks is retried from the source, up to three attempts in all, and
-then counted as an error. A multipart upload that fails is aborted.
+A part that doesn't arrive is read from the source and sent again, up to three attempts. A copy that
+fails any of these checks is retried from the source, up to three attempts in all, and then counted
+as an error. A multipart upload that fails is aborted.
 
 ## Copies that can't be verified
 
@@ -53,10 +56,8 @@ multipart ETag, so the same applies to it.
 
 ## Memory
 
-A single `PutObject` is streamed. A multipart copy holds one part in memory at a time, so each
-worker can hold up to one part of the largest multipart object it copies: 512 MiB parts and 20
-workers can take 10 GiB. Lower `--workers` for buckets of large multipart objects on a small
-machine.
+Every copy is streamed, a multipart one a part at a time, so a worker holds only what's in flight
+on its connections, whatever the object's or its parts' size.
 
 ## Turning it off
 

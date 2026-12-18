@@ -138,10 +138,11 @@ These are fixed in the code:
 
 - Signature Version 4 and path-style addressing for both clients
 - botocore's adaptive retry mode, with up to three retries per request, and three attempts at each
-  object copy
+  part and each object copy
 - TCP keepalive on every connection
-- botocore's own CRC checksums are sent and checked only where S3 requires them; Content-MD5 does
-  the integrity checking
+- botocore's own CRC checksums are sent and checked only where S3 requires them; Content-MD5 and
+  the destination's ETags do the integrity checking, and the destination's request bodies go
+  unsigned
 - no prefix, key or object filters, and no bucket renaming
 - the metadata copied is fixed (Content-Type, Content-Encoding, Content-Disposition,
   Content-Language, Cache-Control, Expires, the website redirect and user metadata), and there's
