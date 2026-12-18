@@ -137,6 +137,28 @@ def test_a_failed_upload_is_retried_from_the_source(
     assert destination.etags("media") == source.etags("media")
 
 
+def test_a_small_object_is_sent_again_without_reading_the_source_again(
+    source, destination, config, run, faults
+):
+    """botocore resends a small object's PUT itself after a dropped connection.
+
+    A streamed body can't be rewound, so each drop used to fail the attempt, and a
+    file that met three in a row wasn't copied.
+    """
+    source.put("media", {"state.json": b'{"n": 1}'})
+    faults.drop("DESTINATION", "PutObject", times=1)
+    reads = []
+    faults.tamper("SOURCE", "GetObject", reads.append)
+
+    code, output = run(config)
+
+    assert code == 0, output
+    assert "Retrying" not in output
+    assert len(reads) == 1
+    assert destination.objects("media") == source.objects("media")
+    assert destination.etags("media") == source.etags("media")
+
+
 def test_a_failed_part_is_sent_again_without_starting_the_object_again(
     source, destination, config, run, faults
 ):

@@ -126,6 +126,7 @@ MAX_PARTS = 10_000
 MIN_PART_SIZE = 5 * MIB
 MAX_PART_SIZE = 5 * 1024**3
 MAX_PUT_SIZE = 5 * 1024**3
+BUFFERED_PUT_SIZE = 8 * MIB
 
 COPY_ATTEMPTS = 3
 RETRY_DELAY = 1.0
@@ -295,6 +296,22 @@ class HashingReader:  # pylint: disable=too-few-public-methods
             self.whole.update(data)
         self.length += len(data)
         return data
+
+    def check(self, size: int, md5: str) -> None:
+        """Fail unless size bytes were read and their MD5 is the source's ETag."""
+        if self.length != size or self.md5.hexdigest() != md5:
+            raise ChecksumMismatch(
+                f"read {self.length} bytes with MD5 {self.md5.hexdigest()} from the "
+                f"source, whose ETag is {md5}"
+            )
+
+
+def check_stored(response: dict, expected: str, what: str) -> str:
+    """Return the ETag the destination stored, failing unless it's the expected one."""
+    stored = normalise_etag(response.get("ETag"))
+    if stored != expected:
+        raise ChecksumMismatch(f"the destination's ETag is {stored}, not {what}")
+    return stored
 
 
 class StopRequested(BaseException):
@@ -769,8 +786,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
     def copy_object(self, bucket: str, key: str) -> Optional[str]:
         """Copy one object, returning VERIFIED, UNVERIFIED or UNCHECKED, or None.
 
-        botocore can't retry an upload whose body is a stream it has partly sent, so
-        a failed attempt reopens the source and starts the object again.
+        A failed attempt reopens the source and starts the object again.
         """
         for attempt in range(1, COPY_ATTEMPTS + 1):
             try:
@@ -846,7 +862,6 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         return response["Body"]
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def _copy_checked(self, bucket, key, open_source, size: int, etag, extra) -> str:
         """Copy so the destination keeps the source's ETag, checking it end to end."""
         source_etag = normalise_etag(etag)
@@ -899,27 +914,25 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def _put_checked(self, bucket, key, body, size: int, md5: str, extra) -> None:
-        """Stream the body in one PUT whose Content-MD5 is the source's ETag."""
+        """Copy the body in one PUT whose Content-MD5 is the source's ETag.
+
+        An object up to BUFFERED_PUT_SIZE is read and checked first and sent as bytes,
+        which botocore can send again after a dropped connection or a 503.
+        """
         reader = HashingReader(body)
+        payload = reader.read() if size <= BUFFERED_PUT_SIZE else reader
+        if payload is not reader:
+            reader.check(size, md5)
         response = self.dest_client.put_object(
             Bucket=bucket,
             Key=key,
-            Body=reader,
+            Body=payload,
             ContentLength=size,
             ContentMD5=content_md5(md5),
             **extra,
         )
-        read = reader.md5.hexdigest()
-        if reader.length != size or read != md5:
-            raise ChecksumMismatch(
-                f"read {reader.length} bytes with MD5 {read} from the source, whose "
-                f"ETag is {md5}"
-            )
-        stored = normalise_etag(response.get("ETag"))
-        if stored != md5:
-            raise ChecksumMismatch(
-                f"the destination's ETag is {stored}, not the source's {md5}"
-            )
+        reader.check(size, md5)
+        check_stored(response, md5, f"the source's {md5}")
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
     def _multipart_checked(
@@ -966,12 +979,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             self._abort_upload(bucket, key, upload_id)
             raise
         expected = multipart_etag(digests)
-        stored = normalise_etag(response.get("ETag"))
-        if stored != expected:
-            raise ChecksumMismatch(
-                f"the destination's ETag is {stored}, not {expected} as its parts give"
-            )
-        return stored
+        return check_stored(response, expected, f"{expected} as its parts give")
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
     def _upload_part(self, send, key, number, fetch, length, whole):
@@ -996,10 +1004,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 continue
             finally:
                 body.close()
-            if normalise_etag(response.get("ETag")) != reader.md5.hexdigest():
-                raise ChecksumMismatch(
-                    f"part {number}'s ETag at the destination isn't its MD5"
-                )
+            check_stored(response, reader.md5.hexdigest(), f"part {number}'s MD5")
             return reader, response["ETag"]
         raise AssertionError("unreachable: the last attempt returns or raises")
 
