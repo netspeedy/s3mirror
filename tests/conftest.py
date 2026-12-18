@@ -26,6 +26,7 @@ import boto3
 import pytest
 from botocore.awsrequest import AWSResponse
 from botocore.config import Config
+from botocore.exceptions import ConnectionClosedError
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -368,6 +369,22 @@ class Faults:
             return _error(code, status)
 
         self._rules[side].append((f"before-call.s3.{operation}", handler))
+
+    def drop(self, side: str, operation: str, times: int) -> None:
+        """Drop the connection under the first `times` sends of `operation` on `side`.
+
+        This happens inside botocore's retry loop, so botocore resends the request if
+        it can rewind the body, as it would after a real dropped connection.
+        """
+        calls = 0
+
+        def handler(request, **_):
+            nonlocal calls
+            calls += 1
+            if calls <= times:
+                raise ConnectionClosedError(endpoint_url=request.url)
+
+        self._rules[side].append((f"before-send.s3.{operation}", handler))
 
     def tamper(self, side: str, operation: str, change) -> None:
         """Pass every parsed response to `operation` on `side` through `change`."""
