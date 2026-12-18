@@ -1,5 +1,6 @@
 """Part sizes for multipart uploads, which S3 caps at 10,000 parts."""
 
+import hashlib
 import logging
 import math
 import threading
@@ -145,16 +146,23 @@ class ReadOnlyBody:  # pylint: disable=too-few-public-methods
         return chunk
 
 
-def test_a_part_is_read_from_a_body_that_has_only_read():
+def test_a_part_is_streamed_from_a_body_that_has_only_read():
     """Debian 13's botocore 1.37 has no readinto(), which broke every multipart copy.
 
-    The part comes back whole from uneven reads, and the next part's bytes are left.
+    The part comes through whole from uneven reads, with its MD5, and the next part's
+    bytes are left. A body that ends early fails the part.
     """
     data = bytes(range(256)) * 9000
     body = ReadOnlyBody(data + b"next part", piece=4097)
+    reader = s3mirror.HashingReader(body, len(data))
 
-    assert s3mirror.read_part(body, len(data)) == data
+    assert b"".join(iter(lambda: reader.read(65536), b"")) == data
+    assert reader.md5.hexdigest() == hashlib.md5(data).hexdigest()
     assert body.read(9) == b"next part"
+    short = s3mirror.HashingReader(ReadOnlyBody(b"abc", piece=2), 5)
+    with pytest.raises(s3mirror.CopyCheckFailed, match="ended 2 bytes early"):
+        for _ in range(3):
+            short.read(4)
 
 
 def test_only_a_few_calls_per_worker_wait_in_the_pool():

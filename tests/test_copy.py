@@ -52,10 +52,9 @@ def test_copies_keep_the_source_etag_and_metadata(source, destination, config, r
 
 
 def test_copies_to_an_https_destination_keep_the_etag(source, tls_source, run):
-    """Over HTTPS, botocore leaves a body with Content-MD5 unsigned, so it can stream.
+    """The destination's bodies go unsigned over HTTPS too, parts included.
 
-    If it signed it, it would have to read the body twice, and a streamed one can't
-    be rewound.
+    Signing a body means reading it twice, and a streamed one can't be rewound.
     """
     source.put("backups", {"state.json": b'{"n": 1}'})
     source.put_multipart("backups", "chunks/ab/ab12", [b"a" * 5 * MIB, b"b"])
@@ -123,29 +122,37 @@ def test_metadata_is_kept_with_checksums_off(source, destination, config, run):
     assert head_metadata(destination, "backups", "state.json") == METADATA
 
 
-@pytest.mark.parametrize(
-    "operation, objects",
-    [
-        ("PutObject", {"state.json": b'{"n": 1}'}),
-        ("UploadPart", {"film.mov": [b"a" * 5 * MIB, b"b"]}),
-    ],
-    ids=["single-put", "multipart"],
-)
 def test_a_failed_upload_is_retried_from_the_source(
-    source, destination, config, run, faults, operation, objects
+    source, destination, config, run, faults
 ):
     """botocore can't rewind a streamed body, so s3mirror opens the source again."""
-    for key, body in objects.items():
-        if isinstance(body, list):
-            source.put_multipart("media", key, body)
-        else:
-            source.put("media", {key: body})
-    faults.fail("DESTINATION", operation, times=1, code="InternalError", status=500)
+    source.put("media", {"state.json": b'{"n": 1}'})
+    faults.fail("DESTINATION", "PutObject", times=1, code="InternalError", status=500)
 
     code, output = run(config)
 
     assert code == 0, output
     assert "Retrying" in output
+    assert destination.objects("media") == source.objects("media")
+    assert destination.etags("media") == source.etags("media")
+
+
+def test_a_failed_part_is_sent_again_without_starting_the_object_again(
+    source, destination, config, run, faults
+):
+    """A dropped connection on a big object's last part shouldn't cost the others."""
+    source.put_multipart("media", "film.mov", [b"a" * 5 * MIB, b"b" * 5 * MIB, b"c"])
+    faults.fail(
+        "DESTINATION", "UploadPart", after=1, times=1, code="InternalError", status=500
+    )
+    started = []
+    faults.tamper("DESTINATION", "CreateMultipartUpload", started.append)
+
+    code, output = run(config)
+
+    assert code == 0, output
+    assert "Retrying part 2 of film.mov" in output
+    assert len(started) == 1
     assert destination.objects("media") == source.objects("media")
     assert destination.etags("media") == source.etags("media")
     uploads = destination.client.list_multipart_uploads(Bucket="media")
