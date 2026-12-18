@@ -177,10 +177,10 @@ skipped with nothing copied or deleted and counted as an error, so a partial
 listing never makes objects look extraneous.
 
 Comparing ETags works because each copy keeps the source's ETag. A plain object
-goes across in one streamed PUT with the source's MD5 as its `Content-MD5`, and a
-multipart object in the same number of parts of the same size, each with its own
-`Content-MD5`, so the destination refuses anything but the source's bytes and the
-copy's ETag can be checked against the source's. Copies carry Content-Type,
+goes across in one streamed PUT with the source's MD5 as its `Content-MD5`, so the
+destination refuses anything but the source's bytes. A multipart object is streamed
+in the same number of parts of the same size, each checked against the ETag the
+destination gives it, so the copy's ETag can be checked against the source's. Copies carry Content-Type,
 Content-Encoding, Content-Disposition, Content-Language, Cache-Control, Expires,
 the website redirect and user metadata. An object whose part size s3mirror can't
 work out is still copied, but named in a warning as not verified, and copied again
@@ -194,8 +194,9 @@ copied, and versioned history isn't replayed. Bucket policies and lifecycle rule
 at the destination are left alone.
 
 Requests use path-style addressing and botocore's adaptive retries: up to three
-retries, so four attempts in all. A copy that still fails is started again from the
-source, up to three attempts.
+retries, so four attempts in all. A part that still fails is read from the source
+and sent again, and a copy that still fails is started again from the source, each
+up to three attempts.
 
 ## Configuration
 
@@ -261,7 +262,7 @@ path for that endpoint, or to `false` if you really can't verify it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `max_workers` | `20` | Worker threads for copies, deletes and checks. Each one copying a multipart object holds one part in memory. |
+| `max_workers` | `20` | Worker threads for copies, deletes and checks. |
 | `multipart_threshold` | `8388608` | With `verify_checksums: false`, object size in bytes at which uploads become multipart. |
 | `multipart_chunksize` | `8388608` | Part size in bytes where s3mirror chooses it, rather than following the source. Raised for an object that would need more than S3's 10,000 parts. |
 | `max_concurrency` | `10` | With `verify_checksums: false`, per-transfer concurrency in the `boto3` transfer config. |

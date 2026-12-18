@@ -57,9 +57,9 @@ run it again without cleaning anything up.
 
 Each copy is a `HeadObject` and a `GetObject` on the source, whose body goes to the destination
 the way the source holds it: a plain object in one streamed `PutObject` with the source's MD5 as
-its `Content-MD5`, a multipart object in the same number of parts of the same size, each read into
-memory and sent with its own `Content-MD5`. That keeps the source's ETag, and lets the destination
-and s3mirror check every byte. [Verification](/s3mirror/how-it-works/verification/) has the
+its `Content-MD5`, a multipart object in the same number of parts of the same size, each streamed
+from its own ranged `GetObject` and checked against the ETag the destination gives it. That keeps
+the source's ETag, and lets the destination and s3mirror check every byte. [Verification](/s3mirror/how-it-works/verification/) has the
 detail, and what changes with `verify_checksums: false`. Nothing is written to local disk, but every byte goes through the machine running
 s3mirror, so its network link carries each object twice: once in from the source and once out to
 the destination. There's no server-side copy, even when both endpoints are the same service.
@@ -72,8 +72,10 @@ Both clients sign requests with Signature Version 4 and use path-style addressin
 (`https://endpoint/bucket/key`), which most S3-compatible services expect. botocore's adaptive retry
 mode retries throttled and failed requests up to three times, so each request gets four attempts in
 all before s3mirror sees the error. botocore can't retry an upload whose body it has partly
-streamed, so a copy that still fails is started again from the source, up to three attempts in
-all.
+streamed, so a part that fails is read from the source and sent again, and a copy that still fails
+is started again from the source, each up to three attempts in all. The destination's request
+bodies are sent unsigned (`UNSIGNED-PAYLOAD`), because signing one means reading it twice; the
+checksums cover them instead.
 
 ## Concurrency
 
@@ -86,9 +88,8 @@ Three settings in the `performance` section decide how much runs at once:
 | `max_pool_connections` | `50` | Open HTTP connections each of the two clients keeps |
 
 Buckets are always handled one after another; only the objects within a bucket run in parallel.
-Each multipart object is copied one part at a time, with the part held in memory, so memory use
-is about `max_workers` times the largest part being copied: 512 MiB parts and 20 workers can take
-10 GiB. `--workers` overrides `max_workers` for one run.
+Each multipart object is copied one part at a time, and every copy is streamed, so memory use
+doesn't grow with object or part size. `--workers` overrides `max_workers` for one run.
 
 ## What a run counts as an error
 

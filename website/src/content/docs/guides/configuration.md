@@ -202,14 +202,11 @@ All five are whole numbers of at least 1; sizes are in bytes. Some starting poin
 - A few very large objects: each one is copied a part at a time, so they go faster side by side
   than one after another; keep `max_workers` at least as high as the number of them.
 - A rate-limited or shared endpoint: lower `max_workers`, or pass `--workers` for one run.
-- Memory: each worker copying a multipart object holds one of its parts in memory, at the size the
-  source uploaded it with. With 20 workers all on objects in 512 MiB parts, that's about 10 GiB.
-  Lower `max_workers` on a small machine, or for a bucket of large multipart objects.
+- Memory: checked copies are streamed, so part sizes don't matter. With `verify_checksums: false`,
+  each upload can hold up to `max_concurrency` parts of `multipart_chunksize` in memory at once.
 - Where s3mirror chooses the part size, S3's limit of 10,000 parts per upload means about 78 GiB
   at the default 8 MiB, so for a larger object it raises the part size to the smallest whole
   number of MiB that fits: a 100 GiB object goes up in 11 MiB parts, a 1 TiB one in 105 MiB parts.
-  With `verify_checksums: false`, each upload can also hold up to `max_concurrency` parts in memory
-  at once.
 
 ## Several mirrors
 

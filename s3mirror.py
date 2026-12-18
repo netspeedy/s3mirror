@@ -16,6 +16,7 @@ import argparse
 import base64
 import difflib
 import hashlib
+import io
 import json
 import logging
 import os
@@ -262,41 +263,38 @@ def digest_error(err: Exception) -> bool:
 
 
 class HashingReader:  # pylint: disable=too-few-public-methods
-    """Wraps a source body for a streamed PUT, hashing and counting what's read.
+    """Wraps a source body for a streamed upload, hashing and counting what's read.
 
-    It has no seek(), so botocore never tries to rewind it: a retry reopens the
-    source instead.
+    With a length, it hands over only that many bytes, one part of a multipart copy,
+    and fails if the source ends first; with whole, it hashes them into that too. It
+    has no seek(), so botocore never tries to rewind it: a retry reopens the source
+    instead. It only calls read(), since older botocores, such as Debian 13's 1.37,
+    have no readinto().
     """
 
-    def __init__(self, stream):
+    def __init__(self, stream, length=None, whole=None):
         self._stream = stream
+        self._limit = length
+        self.whole = whole
         self.md5 = hashlib.md5()
         self.length = 0
 
     def read(self, amt=None):
         """Read up to amt bytes, or the rest with no amt."""
-        data = self._stream.read(amt if amt is not None and amt >= 0 else None)
+        amt = amt if amt is not None and amt >= 0 else None
+        if self._limit is not None:
+            left = self._limit - self.length
+            amt = left if amt is None else min(amt, left)
+            if amt == 0:
+                return b""
+        data = self._stream.read(amt)
+        if self._limit is not None and not data:
+            raise CopyCheckFailed(f"the source ended {left} bytes early")
         self.md5.update(data)
+        if self.whole is not None:
+            self.whole.update(data)
         self.length += len(data)
         return data
-
-
-def read_part(stream, size: int) -> bytearray:
-    """Read exactly `size` bytes from a source body into memory.
-
-    It reads a MiB at a time with read(), which every botocore's StreamingBody has.
-    readinto() isn't there in older ones, such as Debian 13's 1.37.
-    """
-    buffer = bytearray(size)
-    view = memoryview(buffer)
-    filled = 0
-    while filled < size:
-        chunk = stream.read(min(size - filled, MIB))
-        if not chunk:
-            raise CopyCheckFailed(f"the source ended {size - filled} bytes early")
-        view[filled : filled + len(chunk)] = chunk
-        filled += len(chunk)
-    return buffer
 
 
 class StopRequested(BaseException):
@@ -488,11 +486,10 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def _create_client(self, endpoint_config: dict, label: str):
         s3_options = {"addressing_style": "path"}
-        url = str(endpoint_config["endpoint_url"] or "").lower()
-        if self.verify_checksums and label == "DESTINATION" and url.startswith("http:"):
-            # Over plain HTTP, SigV4 hashes the body before sending it, which needs a
-            # body it can rewind, and a streamed copy can't be. Content-MD5 covers
-            # the body instead.
+        if self.verify_checksums and label == "DESTINATION":
+            # Signing a body means hashing it before it's sent, which needs a body it
+            # can rewind, and a streamed copy can't be. Content-MD5 and the ETag
+            # checks cover the body instead.
             s3_options["payload_signing_enabled"] = False
         boto_config = Config(
             signature_version="s3v4",
@@ -821,37 +818,51 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 key,
                 head["ExpiresString"],
             )
-        condition = {"IfMatch": etag} if etag else {}
-        body = self.source_client.get_object(Bucket=bucket, Key=key, **condition)
-        body = body["Body"]
+        open_source = partial(self._open_source, bucket, key, etag)
+        if self.verify_checksums:
+            return self._copy_checked(bucket, key, open_source, size, etag, extra), size
+        body = open_source()
         try:
-            if not self.verify_checksums:
-                part_size = part_size_for(size, self.multipart_chunksize)
-                self.dest_client.upload_fileobj(
-                    body,
-                    bucket,
-                    key,
-                    ExtraArgs=extra,
-                    Config=self._transfer_config(part_size),
-                )
-                return UNCHECKED, size
-            return self._copy_checked(bucket, key, body, size, etag, extra), size
+            part_size = part_size_for(size, self.multipart_chunksize)
+            self.dest_client.upload_fileobj(
+                body,
+                bucket,
+                key,
+                ExtraArgs=extra,
+                Config=self._transfer_config(part_size),
+            )
         finally:
             body.close()
+        return UNCHECKED, size
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def _copy_checked(self, bucket, key, body, size: int, etag, extra: dict) -> str:
+    def _open_source(self, bucket, key, etag, first=None, last=None):
+        """The source object's body, or bytes first to last of it, while its ETag holds."""
+        ranged = {"Range": f"bytes={first}-{last}"} if first is not None else {}
+        condition = {"IfMatch": etag} if etag else {}
+        response = self.source_client.get_object(
+            Bucket=bucket, Key=key, **condition, **ranged
+        )
+        return response["Body"]
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def _copy_checked(self, bucket, key, open_source, size: int, etag, extra) -> str:
         """Copy so the destination keeps the source's ETag, checking it end to end."""
         source_etag = normalise_etag(etag)
         md5, parts = parse_etag(source_etag)
         if md5 and parts is None:
             if size <= MAX_PUT_SIZE:
-                self._put_checked(bucket, key, body, size, md5, extra)
+                body = open_source()
+                try:
+                    self._put_checked(bucket, key, body, size, md5, extra)
+                finally:
+                    body.close()
                 return VERIFIED
             self._multipart_checked(
                 bucket,
                 key,
-                body,
+                open_source,
                 part_lengths(size, part_size_for(size, self.multipart_chunksize)),
                 extra,
                 whole_md5=md5,
@@ -867,7 +878,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if part_size is None:
             part_size = part_size_for(size, self.multipart_chunksize)
         copied = self._multipart_checked(
-            bucket, key, body, part_lengths(size, part_size), extra
+            bucket, key, open_source, part_lengths(size, part_size), extra
         )
         if copied == source_etag:
             return VERIFIED
@@ -912,9 +923,9 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
     def _multipart_checked(
-        self, bucket, key, body, lengths: List[int], extra, whole_md5=None
+        self, bucket, key, open_source, lengths: List[int], extra, whole_md5=None
     ) -> str:
-        """Upload the body in parts of these lengths, each sent with its Content-MD5.
+        """Upload the source in parts of these lengths, checking each part's ETag.
 
         Returns the copy's ETag once it's checked against the one its parts give.
         With whole_md5, the content's MD5 has to match it before the upload is
@@ -923,30 +934,23 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         upload_id = self.dest_client.create_multipart_upload(
             Bucket=bucket, Key=key, **extra
         )["UploadId"]
+        send = partial(
+            self.dest_client.upload_part, Bucket=bucket, Key=key, UploadId=upload_id
+        )
         try:
-            whole = hashlib.md5()
+            whole = hashlib.md5() if whole_md5 else None
             digests: List[bytes] = []
             parts = []
+            start = 0
             for number, length in enumerate(lengths, 1):
-                data = read_part(body, length)
-                digest = hashlib.md5(data)
-                if whole_md5:
-                    whole.update(data)
-                response = self.dest_client.upload_part(
-                    Bucket=bucket,
-                    Key=key,
-                    UploadId=upload_id,
-                    PartNumber=number,
-                    Body=data,
-                    ContentMD5=content_md5(digest.hexdigest()),
+                fetch = partial(open_source, start, start + length - 1)
+                reader, etag = self._upload_part(
+                    send, key, number, fetch, length, whole
                 )
-                del data
-                if normalise_etag(response.get("ETag")) != digest.hexdigest():
-                    raise ChecksumMismatch(
-                        f"part {number}'s ETag at the destination isn't its MD5"
-                    )
-                digests.append(digest.digest())
-                parts.append({"PartNumber": number, "ETag": response["ETag"]})
+                whole = reader.whole
+                start += length
+                digests.append(reader.md5.digest())
+                parts.append({"PartNumber": number, "ETag": etag})
             if whole_md5 and whole.hexdigest() != whole_md5:
                 raise ChecksumMismatch(
                     f"read MD5 {whole.hexdigest()} from the source, whose ETag is "
@@ -968,6 +972,36 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 f"the destination's ETag is {stored}, not {expected} as its parts give"
             )
         return stored
+
+    # pylint: disable-next=too-many-arguments,too-many-positional-arguments
+    def _upload_part(self, send, key, number, fetch, length, whole):
+        """Stream one part from the source, returning its reader and checked ETag.
+
+        A part that fails to arrive is read from the source and sent again, up to
+        COPY_ATTEMPTS in all, so a dropped connection costs that part, not the object.
+        """
+        for attempt in range(1, COPY_ATTEMPTS + 1):
+            body = fetch() if length else io.BytesIO()
+            reader = HashingReader(body, length, whole.copy() if whole else None)
+            try:
+                response = send(PartNumber=number, Body=reader, ContentLength=length)
+            except Exception as err:  # pylint: disable=broad-except
+                if attempt == COPY_ATTEMPTS:
+                    raise
+                self.logger.warning(
+                    "    Retrying part %d of %s (attempt %d of %d): %s",
+                    *(number, key, attempt + 1, COPY_ATTEMPTS, err),
+                )
+                time.sleep(RETRY_DELAY * attempt)
+                continue
+            finally:
+                body.close()
+            if normalise_etag(response.get("ETag")) != reader.md5.hexdigest():
+                raise ChecksumMismatch(
+                    f"part {number}'s ETag at the destination isn't its MD5"
+                )
+            return reader, response["ETag"]
+        raise AssertionError("unreachable: the last attempt returns or raises")
 
     def _abort_upload(self, bucket: str, key: str, upload_id: str) -> None:
         try:
