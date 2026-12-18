@@ -2,6 +2,8 @@
 
 import logging
 import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 
 import pytest
@@ -153,3 +155,36 @@ def test_a_part_is_read_from_a_body_that_has_only_read():
 
     assert s3mirror.read_part(body, len(data)) == data
     assert body.read(9) == b"next part"
+
+
+def test_only_a_few_calls_per_worker_wait_in_the_pool():
+    """A bucket's copies go to the pool a few at a time, not all at once.
+
+    Queueing all 630,000 of a Mailcow vmail bucket's copies up front took 1.3 GB.
+    """
+    merged = deepcopy(s3mirror.DEFAULT_CONFIG)
+    merged["performance"]["max_workers"] = 2
+    mirror = s3mirror.S3Mirror(merged, logging.getLogger("test"))
+    lock = threading.Lock()
+    waiting = {"now": 0, "most": 0}
+
+    def work(item):
+        with lock:
+            waiting["now"] -= 1
+        return item * 2
+
+    class CountingPool(ThreadPoolExecutor):
+        """Counts the calls handed to the pool and not yet started."""
+
+        def submit(self, fn, /, *args, **kwargs):
+            with lock:
+                waiting["now"] += 1
+                waiting["most"] = max(waiting["most"], waiting["now"])
+            return super().submit(fn, *args, **kwargs)
+
+    with CountingPool(max_workers=2) as pool:
+        # pylint: disable-next=protected-access
+        results = list(mirror._each_result(pool, work, range(5000)))
+
+    assert sorted(results) == [item * 2 for item in range(5000)]
+    assert waiting["most"] <= 2 * 4
