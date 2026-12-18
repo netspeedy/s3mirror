@@ -88,8 +88,8 @@ Three settings in the `performance` section decide how much runs at once:
 | `max_pool_connections` | `50` | Open HTTP connections each of the two clients keeps |
 
 Buckets are always handled one after another; only the objects within a bucket run in parallel.
-Each multipart object is copied one part at a time, and every copy is streamed, so memory use
-doesn't grow with object or part size. `--workers` overrides `max_workers` for one run.
+Each multipart object is copied one part at a time, and every copy over 8 MiB is streamed, so
+memory use doesn't grow with object or part size. `--workers` overrides `max_workers` for one run.
 
 ## What a run counts as an error
 

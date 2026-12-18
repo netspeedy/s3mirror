@@ -15,10 +15,12 @@ Each copy starts with a `HeadObject` on the source for the object's size, ETag a
 the attempt rather than being copied with the wrong metadata. What happens next depends on the
 source's ETag.
 
-A plain ETag, 32 hex characters, is the MD5 of the content. s3mirror streams the object in one
+A plain ETag, 32 hex characters, is the MD5 of the content. s3mirror sends the object in one
 `PutObject` with that MD5 as its `Content-MD5`, so the destination refuses anything but the
-source's bytes. It also hashes what it read on the way through and checks the ETag the destination
-stored. Nothing is held in memory or written to disk.
+source's bytes. An object of up to 8 MiB is read into memory and checked against the ETag before
+it's sent, so a request that fails partway, on a dropped connection or a 503, is sent again
+straight from memory. A bigger one is streamed and hashed on the way through. Either way, s3mirror
+then checks the ETag the destination stored, and nothing is written to disk.
 
 A multipart ETag, such as `49e5f00e99ddf05ab80de728a6ce81a1-3`, is the MD5 of the parts' MD5s and
 the part count. To give the copy the same ETag, s3mirror uploads it in the same number of parts of
@@ -56,8 +58,9 @@ multipart ETag, so the same applies to it.
 
 ## Memory
 
-Every copy is streamed, a multipart one a part at a time, so a worker holds only what's in flight
-on its connections, whatever the object's or its parts' size.
+An object of up to 8 MiB is held in memory while it's sent. Everything bigger is streamed, a
+multipart one a part at a time, so a worker holds at most 8 MiB plus what's in flight on its
+connections, whatever the object's or its parts' size.
 
 ## Turning it off
 
