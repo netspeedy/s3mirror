@@ -281,15 +281,20 @@ class HashingReader:  # pylint: disable=too-few-public-methods
 
 
 def read_part(stream, size: int) -> bytearray:
-    """Read exactly `size` bytes from a source body into memory."""
+    """Read exactly `size` bytes from a source body into memory.
+
+    It reads a MiB at a time with read(), which every botocore's StreamingBody has.
+    readinto() isn't there in older ones, such as Debian 13's 1.37.
+    """
     buffer = bytearray(size)
     view = memoryview(buffer)
     filled = 0
     while filled < size:
-        count = stream.readinto(view[filled:])
-        if not count:
+        chunk = stream.read(min(size - filled, MIB))
+        if not chunk:
             raise CopyCheckFailed(f"the source ended {size - filled} bytes early")
-        filled += count
+        view[filled : filled + len(chunk)] = chunk
+        filled += len(chunk)
     return buffer
 
 
