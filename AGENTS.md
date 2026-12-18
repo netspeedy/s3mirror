@@ -226,7 +226,11 @@
   Actions updates are `ci:` and website updates `chore:`.
 - Dependabot checks the Python packages, the base image, the Actions and the
   website every week, and Dependabot Merge merges its pull requests once
-  they're green.
+  they're green. Before it merges one, it runs `automated-only.sh --commit` on
+  every commit the branch adds over `main` (`scripts/release/automated-pr.sh`),
+  because a squash makes a person's commit on that branch Dependabot's; if any
+  fails, the pull request is left for a person and the run's summary names the
+  commit and why.
 - Container Image and Publish Homebrew Formula only publish tags that are on
   `main` and match `s3mirror.py --version`; a candidate matches the version
   it's a candidate for.
