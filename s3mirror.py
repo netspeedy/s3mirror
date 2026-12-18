@@ -23,10 +23,11 @@ import re
 import signal
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Dict, List, Optional, Set, Tuple
@@ -465,6 +466,25 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             executor.shutdown(wait=True, cancel_futures=True)
             raise
         executor.shutdown(wait=True)
+
+    def _each_result(self, executor, function, items):
+        """Call function on each item in the pool, yielding the results as they come.
+
+        Only a few calls per worker wait in the queue at once. Queueing a call costs a
+        few KB, so queueing a whole bucket of hundreds of thousands of objects up front
+        took gigabytes.
+        """
+        pending = set()
+        for item in items:
+            pending.add(executor.submit(function, item))
+            if len(pending) >= self.max_workers * 4:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    yield future.result()
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield future.result()
 
     def _create_client(self, endpoint_config: dict, label: str):
         s3_options = {"addressing_style": "path"}
@@ -1054,15 +1074,13 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         unverified = 0
 
         with self._workers() as executor:
-            futures = {
-                executor.submit(self.copy_object, bucket_name, key): key
-                for key, _ in to_copy
-            }
-
             completed = 0
-            for future in as_completed(futures):
+            for outcome in self._each_result(
+                executor,
+                partial(self.copy_object, bucket_name),
+                (key for key, _ in to_copy),
+            ):
                 completed += 1
-                outcome = future.result()
                 if outcome:
                     success += 1
                     self.stats["objects_copied"] += 1
@@ -1176,12 +1194,10 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             failed_del = 0
 
             with self._workers() as executor:
-                futures = {
-                    executor.submit(self.delete_object, bucket_name, key): key
-                    for key in to_delete
-                }
-                for future in as_completed(futures):
-                    if future.result():
+                for deleted in self._each_result(
+                    executor, partial(self.delete_object, bucket_name), to_delete
+                ):
+                    if deleted:
                         success_del += 1
                         self.stats["objects_deleted"] += 1
                     else:
@@ -1346,8 +1362,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
         self.logger.debug("  Comparing metadata of %d objects...", len(keys))
         with self._workers() as executor:
-            results = executor.map(compare, keys)
-            return [line for line in results if line]
+            return [line for line in self._each_result(executor, compare, keys) if line]
 
     def print_verify_summary(self, check_metadata: bool) -> bool:
         """Log the verify result as one line, returning whether everything matched."""
