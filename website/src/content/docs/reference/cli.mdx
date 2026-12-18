@@ -10,6 +10,7 @@ export const runOptions = [
   { short: "-w", flag: "--workers", arg: "N", default: "max_workers", description: "Objects to copy, and later delete, at the same time, overriding `max_workers` (20 unless the config sets it). Must be a whole number of at least 1." },
   { flag: "--bucket", arg: "NAME", default: "include_buckets", description: "Mirror only this bucket. Repeat it for more. It replaces `include_buckets` for the run, `exclude_buckets` still applies, and the source's buckets are never listed: each named bucket is checked with `HeadBucket` instead, and one that isn't on the source stops the run before anything is written." },
   { flag: "--no-delete", description: "Don't delete destination objects the source doesn't have, whatever `delete_extraneous` says. The run copies and reports, nothing more." },
+  { flag: "--max-delete-percent", arg: "N", default: "max_delete_percent", description: "Hold back a bucket's deletes when they'd remove more than N% of the objects at the destination, for every bucket in this run, replacing `max_delete_percent` and `max_delete_percent_by_bucket`. `100` lets any deletes through. Must be a whole number from 1 to 100." },
 ];
 
 export const verifyOptions = [
@@ -24,7 +25,7 @@ export const outputOptions = [
 ];
 
 export const otherOptions = [
-  { flag: "--show-config", description: "Print the configuration the run would use as JSON, after `--workers` and `--no-delete` are applied and with the keys redacted, then exit 0 without connecting. A config value s3mirror can't use is reported as an error instead, with exit code 1." },
+  { flag: "--show-config", description: "Print the configuration the run would use as JSON, after `--workers`, `--no-delete` and `--max-delete-percent` are applied and with the keys redacted, then exit 0 without connecting. A config value s3mirror can't use is reported as an error instead, with exit code 1." },
   { flag: "--version", description: "Print the version, such as `S3 Mirror v1.1.0`, then exit 0." },
   { short: "-h", flag: "--help", description: "Print usage and the flags, then exit 0." },
 ];
@@ -32,7 +33,7 @@ export const otherOptions = [
 ## Usage
 
 ```bash
-s3mirror [-c FILE] [-w N] [--bucket NAME ...] [--no-delete] [-q] [-d] [-l FILE]
+s3mirror [-c FILE] [-w N] [--bucket NAME ...] [--no-delete] [--max-delete-percent N] [-q] [-d] [-l FILE]
 s3mirror [-c FILE] [--bucket NAME ...] --verify | --verify-metadata
 s3mirror -c FILE --show-config
 s3mirror --version
@@ -75,7 +76,8 @@ has the console level for every combination and the format of each destination.
 
 Three settings can be changed from the command line, and each wins over the config for that run:
 `--workers` sets `performance.max_workers`, `--bucket` sets `sync.include_buckets`, and
-`--no-delete` sets `sync.delete_extraneous` to `false`. The endpoints and keys can come from
+`--no-delete` sets `sync.delete_extraneous` to `false`, and `--max-delete-percent` sets
+`sync.max_delete_percent` and clears `sync.max_delete_percent_by_bucket`. The endpoints and keys can come from
 `S3MIRROR_*` environment variables instead of the file; [Config keys](/s3mirror/reference/configuration/#environment-variables)
 lists them. Everything else comes from the file.
 

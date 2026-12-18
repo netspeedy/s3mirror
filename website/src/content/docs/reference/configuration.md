@@ -112,6 +112,8 @@ config error.
 | Key | Default | Description |
 | --- | --- | --- |
 | `delete_extraneous` | `true` | Delete destination objects whose keys the source bucket doesn't have. `--no-delete` sets it to `false` for one run. |
+| `max_delete_percent` | `null` | Hold back a bucket's deletes when they'd remove more than this percentage of the objects at the destination. `null` sets no limit. `--max-delete-percent` replaces it, and the per-bucket limits, for one run. |
+| `max_delete_percent_by_bucket` | `{}` | A different limit for named buckets, or `null` for none, in place of `max_delete_percent`. |
 | `include_buckets` | `[]` | Mirror only these buckets. Empty mirrors every source bucket. Exact names only. `--bucket` replaces it for one run. |
 | `exclude_buckets` | `[]` | Source bucket names to skip entirely, on both sides. Exact names only, and it wins over `include_buckets`. |
 | `compare` | `etag` | How a source object that's already at the destination is judged changed: `etag` copies it when its size or ETag differs, `size` only when its size does. |
@@ -120,7 +122,8 @@ config error.
 `delete_extraneous` and `verify_checksums` must be `true` or `false`, as a boolean or as a string
 in any case; anything else, `0`, `"no"` and `null` included, is a config error. The bucket lists
 must be lists of bucket names, so a single name written as a plain string is a config error rather
-than a list of its characters. `compare` is `etag` or `size`, in any case.
+than a list of its characters. `max_delete_percent` and each limit in `max_delete_percent_by_bucket` are a
+whole number from 1 to 100, or `null`. `compare` is `etag` or `size`, in any case.
 
 With `include_buckets` set, s3mirror never calls `ListBuckets`. It checks each named bucket with
 `HeadBucket` on both sides, so a key that can only see those buckets is enough, and a named bucket

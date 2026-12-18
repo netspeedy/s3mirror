@@ -142,3 +142,47 @@ def test_a_bucket_is_created_in_the_destination_region(
     location = destination.client.get_bucket_location(Bucket="app-data")
     assert location["LocationConstraint"] == "eu-west-2"
     assert destination.objects("app-data") == IN_SYNC
+
+
+def test_deletes_over_the_limit_are_held_back_and_fail_the_run(
+    source, destination, config, run
+):
+    """A source bucket emptied by mistake mustn't empty the copy once a limit is set."""
+    destination.put("backups", {f"day{n}.tar": b"old" for n in range(4)})
+    source.put("backups", {"day3.tar": b"old", "day4.tar": b"new"})
+    config.setdefault("sync", {})["max_delete_percent"] = 50
+
+    code, output = run(config)
+
+    assert code == 1, output
+    assert "Not deleting 3 of the 4 objects at the destination" in output
+    assert sorted(destination.objects("backups")) == [f"day{n}.tar" for n in range(5)]
+
+
+@pytest.mark.parametrize(
+    "limits, flags",
+    [
+        ({"max_delete_percent": 75}, ()),
+        (
+            {
+                "max_delete_percent": 10,
+                "max_delete_percent_by_bucket": {"backups": None},
+            },
+            (),
+        ),
+        ({"max_delete_percent": 10}, ("--max-delete-percent", "100")),
+    ],
+    ids=["within-the-limit", "bucket-has-no-limit", "flag-allows-it-once"],
+)
+def test_deletes_within_the_limit_go_ahead(
+    source, destination, config, run, limits, flags
+):
+    """75% of four objects is three, so the same deletes pass a limit of 75."""
+    destination.put("backups", {f"day{n}.tar": b"old" for n in range(4)})
+    source.put("backups", {"day3.tar": b"old"})
+    config.setdefault("sync", {}).update(limits)
+
+    code, output = run(config, *flags)
+
+    assert code == 0, output
+    assert destination.objects("backups") == {"day3.tar": b"old"}

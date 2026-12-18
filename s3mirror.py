@@ -70,6 +70,8 @@ DEFAULT_CONFIG = {
     },
     "sync": {
         "delete_extraneous": True,
+        "max_delete_percent": None,
+        "max_delete_percent_by_bucket": {},
         "include_buckets": [],
         "exclude_buckets": [],
         "compare": "etag",
@@ -384,6 +386,8 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
         sync = config["sync"]
         self.delete_extraneous = sync["delete_extraneous"]
+        self.max_delete_percent = sync["max_delete_percent"]
+        self.max_delete_percent_by_bucket = dict(sync["max_delete_percent_by_bucket"])
         self.include_buckets = list(dict.fromkeys(sync["include_buckets"]))
         self.exclude_buckets = set(sync["exclude_buckets"])
         self.compare = sync["compare"]
@@ -1224,6 +1228,9 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             bucket_name, to_copy, total_copy_bytes
         )
 
+        if to_delete and self._deletes_held(bucket_name, to_delete, dest_objects):
+            to_delete = set()
+
         if to_delete:
             self.logger.debug(
                 "  Starting parallel delete (%d workers)...", self.max_workers
@@ -1259,6 +1266,20 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             self.stats["errors"],
         )
         self.stats["buckets_processed"] += 1
+
+    def _deletes_held(self, bucket: str, to_delete, dest_objects) -> bool:
+        """Whether a bucket's deletes go over its delete limit, which holds them all back."""
+        limit = self.max_delete_percent_by_bucket.get(bucket, self.max_delete_percent)
+        if limit is None or len(to_delete) * 100 <= limit * len(dest_objects):
+            return False
+        self.logger.error(
+            "  ✗ Not deleting %d of the %d objects at the destination: that's over "
+            "its %d%% delete limit. Check the source, and if they should go, run "
+            "once with --max-delete-percent 100",
+            *(len(to_delete), len(dest_objects), limit),
+        )
+        self.stats["errors"] += 1
+        return True
 
     def mirror_all_buckets(self) -> None:
         """Execute full mirror operation across all buckets."""
@@ -1630,8 +1651,15 @@ def _check_verify_ssl(side: str, section: dict, problems: List[str]) -> None:
         problems.append(f"{expected}, and {verify!r} doesn't exist")
 
 
+def is_percent(value) -> bool:
+    """Whether a delete limit is a whole number from 1 to 100, or None for none."""
+    return value is None or (
+        isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100
+    )
+
+
 def _check_sync(sync: dict, problems: List[str]) -> None:
-    """Read the booleans strictly, and check the bucket lists and compare mode."""
+    """Read the booleans strictly, and check the bucket lists, limits and compare mode."""
     for key in ("delete_extraneous", "verify_checksums"):
         try:
             sync[key] = config_bool(sync[key], f"sync.{key}")
@@ -1645,6 +1673,20 @@ def _check_sync(sync: dict, problems: List[str]) -> None:
             problems.append(
                 f"sync.{key} must be a list of bucket names, not {buckets!r}"
             )
+    if not is_percent(sync["max_delete_percent"]):
+        problems.append(
+            "sync.max_delete_percent must be a whole number from 1 to 100, or null, "
+            f"not {sync['max_delete_percent']!r}"
+        )
+    by_bucket = sync["max_delete_percent_by_bucket"]
+    if not isinstance(by_bucket, dict) or not all(
+        isinstance(name, str) and name and is_percent(limit)
+        for name, limit in by_bucket.items()
+    ):
+        problems.append(
+            "sync.max_delete_percent_by_bucket must map bucket names to a whole "
+            f"number from 1 to 100, or null, not {by_bucket!r}"
+        )
     compare = sync["compare"]
     if isinstance(compare, str) and compare.strip().lower() in COMPARE_MODES:
         sync["compare"] = compare.strip().lower()
@@ -1802,6 +1844,17 @@ def bucket_arg(value: str) -> str:
     return value
 
 
+def percent_arg(value: str) -> int:
+    """Parse a --max-delete-percent value, a whole number from 1 to 100."""
+    try:
+        parsed = int(value)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("must be a whole number") from err
+    if not is_percent(parsed):
+        raise argparse.ArgumentTypeError("must be from 1 to 100")
+    return parsed
+
+
 def positive_int(value: str) -> int:
     """Parse an argparse value that must be a positive integer."""
     try:
@@ -1888,6 +1941,13 @@ Examples:
         help="Don't delete extraneous files from destination",
     )
     parser.add_argument(
+        "--max-delete-percent",
+        type=percent_arg,
+        metavar="N",
+        help="Hold back a bucket's deletes when they'd remove over N%% of what the "
+        "destination holds, for every bucket this run (100 allows any)",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Compare source and destination, writing nothing; exit 1 on a difference",
@@ -1922,6 +1982,9 @@ def apply_flags(config: dict, args: argparse.Namespace) -> dict:
         config["performance"]["max_workers"] = args.workers
     if args.no_delete:
         config["sync"]["delete_extraneous"] = False
+    if args.max_delete_percent is not None:
+        config["sync"]["max_delete_percent"] = args.max_delete_percent
+        config["sync"]["max_delete_percent_by_bucket"] = {}
     if args.buckets:
         config["sync"]["include_buckets"] = args.buckets
     return config
