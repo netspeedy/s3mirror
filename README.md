@@ -273,6 +273,8 @@ path for that endpoint, or to `false` if you really can't verify it.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `delete_extraneous` | `true` | Delete destination objects that don't exist in the source. |
+| `max_delete_percent` | `null` | Hold back a bucket's deletes when they'd remove more than this percentage of its copy, and fail the run. `null` sets no limit. |
+| `max_delete_percent_by_bucket` | `{}` | A different limit, or `null` for none, for named buckets. |
 | `include_buckets` | `[]` | Mirror only these buckets, without ever listing the source's buckets. Empty means all. |
 | `exclude_buckets` | `[]` | Source bucket names to skip entirely. |
 | `compare` | `etag` | Copy an existing object when its size or ETag differs (`etag`), or only its size (`size`). |
