@@ -64,6 +64,32 @@ The value has to be `true` or `false`: a real boolean, such as YAML's bare `fals
 value it can't read never leaves deletion on by accident. Up to and including 1.0.4 the value was
 only tested for truth, and a quoted `"false"` left deletion on.
 
+## Limiting how much one run deletes
+
+A mirror follows its source, so a source bucket emptied by mistake, or by someone with its keys, is
+emptied at the destination on the next run. If the destination is your backup copy, set a limit:
+
+```yaml title="config.yaml"
+sync:
+  max_delete_percent: 25
+  max_delete_percent_by_bucket:
+    scratch-uploads: null
+```
+
+A bucket whose deletes would remove more than that percentage of the objects at the destination gets
+none of them that run. Its copies still happen, and the run ends with `Status: COMPLETED WITH
+ERRORS` and exits 1, so a scheduled run alerts you:
+
+```text title="Output"
+  ✗ Not deleting 3 of the 4 objects at the destination: that's over its 25% delete limit. Check the source, and if they should go, run once with --max-delete-percent 100
+```
+
+The run after it holds them back again, until the source has its objects back or you let the deletes
+through. If they should go, run once with `--max-delete-percent 100`, which replaces every limit for
+that run. Give a bucket whose objects come and go by design, such as one that expires its uploads
+after a day, its own limit in `max_delete_percent_by_bucket`, or `null` for none. With no limit set,
+which is the default, every extraneous object is deleted, as a mirror should.
+
 ## Versioned destinations
 
 s3mirror deletes with a plain `DeleteObject` and no version ID. In a destination bucket with
