@@ -231,6 +231,10 @@
   because a squash makes a person's commit on that branch Dependabot's; if any
   fails, the pull request is left for a person and the run's summary names the
   commit and why.
+  If the check can't run (GitHub doesn't list or serve the commits, or gives no
+  verdict on one), the run fails and its last step opens the issue "The merge
+  sweep couldn't check bot PRs" (`scripts/release/automated-pr-issue.sh`), which
+  closes itself once every pull request it names has been checked or closed.
 - Container Image and Publish Homebrew Formula only publish tags that are on
   `main` and match `s3mirror.py --version`; a candidate matches the version
   it's a candidate for.
