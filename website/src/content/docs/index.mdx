@@ -1,6 +1,6 @@
 ---
 title: No vendor lock-in. Copy what changed.
-description: s3mirror mirrors buckets and objects from one S3-compatible endpoint to another, copying what's new or a different size and removing what the source no longer has.
+description: s3mirror mirrors buckets and objects from one S3-compatible endpoint to another, copying what's new or changed with its metadata, checking every copy, and removing what the source no longer has.
 template: splash
 tableOfContents: false
 editUrl: false
@@ -12,9 +12,10 @@ import HomeTop from "../../components/HomeTop.astro";
 import DocsDirectory from "../../components/DocsDirectory.astro";
 
 <HomeTop>
-s3mirror copies every bucket on one S3-compatible endpoint to another. It compares objects by key
-and size, copies the ones that are new or a different size, and by default deletes what the source
-no longer has. `--no-delete` keeps a run copy-only.
+s3mirror copies buckets from one S3-compatible endpoint to another. It compares objects by key,
+size and ETag, copies the ones that are new or changed with their metadata, checks every copy
+against the source, and by default deletes what the source no longer has. `--no-delete` keeps a run
+copy-only, and `--verify` checks a mirror without writing anything.
 </HomeTop>
 
 <DocsDirectory />

@@ -50,28 +50,80 @@ def test_the_part_size_stays_within_s3s_limits():
 def test_copy_object_uploads_a_large_object_in_larger_parts(
     source, destination, config, monkeypatch
 ):
-    """The part size goes into the upload's TransferConfig.
+    """With checksums off, the part size goes into the upload's TransferConfig.
 
-    The object is tiny, but copy_object sizes the upload from the size the listing
-    gave, so passing 100 GiB shows the TransferConfig a real one would get.
+    The object is tiny, but copy_object sizes the upload from HeadObject's length,
+    so reporting 100 GiB there shows the TransferConfig a real one would get.
     """
     source.put("media-assets", {"film.mov": b"frames"})
     destination.put("media-assets", {})
     merged = deepcopy(s3mirror.DEFAULT_CONFIG)
     merged["source"].update(config["source"])
     merged["destination"].update(config["destination"])
+    merged["sync"]["verify_checksums"] = False
     mirror = s3mirror.S3Mirror(merged, logging.getLogger("test"))
     uploads = []
     upload = mirror.dest_client.upload_fileobj
+    head = mirror.source_client.head_object
 
     def record(*args, Config, **kwargs):  # pylint: disable=invalid-name
         uploads.append(Config)
         return upload(*args, Config=Config, **kwargs)
 
-    monkeypatch.setattr(mirror.dest_client, "upload_fileobj", record)
+    def huge(**kwargs):
+        return {**head(**kwargs), "ContentLength": 100 * GIB}
 
-    assert mirror.copy_object("media-assets", "film.mov", 100 * GIB)
+    monkeypatch.setattr(mirror.dest_client, "upload_fileobj", record)
+    monkeypatch.setattr(mirror.source_client, "head_object", huge)
+
+    assert mirror.copy_object("media-assets", "film.mov") == s3mirror.UNCHECKED
 
     assert len(uploads) == 1
     assert math.ceil(100 * GIB / uploads[0].multipart_chunksize) <= 10_000
     assert destination.objects("media-assets") == {"film.mov": b"frames"}
+
+
+@pytest.mark.parametrize(
+    "size, parts, expected",
+    [
+        (25 * GIB, 50, 512 * MIB),
+        (25 * GIB - 3, 50, 512 * MIB),
+        (130 * MIB, 3, 64 * MIB),
+        (100 * MIB, 2, 64 * MIB),
+        (40 * MIB + 1, 3, 16 * MIB),
+        (23 * MIB, 5, 5 * MIB),
+        (12 * MIB, 3, 5 * MIB),
+        (21 * MIB, 3, 8 * MIB),
+        (7 * MIB, 1, 7 * MIB),
+        (0, 1, 0),
+    ],
+    ids=[
+        "512MiB-parts",
+        "512MiB-parts-short-last",
+        "64MiB-parts",
+        "64MiB-two-parts",
+        "16MiB-parts",
+        "5MiB-parts",
+        "never-under-5MiB",
+        "power-of-two-first",
+        "one-part",
+        "empty-one-part",
+    ],
+)
+def test_the_source_part_size_is_worked_out_from_size_and_count(size, parts, expected):
+    """A wrong part size gives a different multipart ETag, so the copy can't be verified.
+
+    12 MiB in three parts fits 4 MiB parts as well as 5 MiB ones, but S3 refuses
+    parts under 5 MiB, so it can only have been 5.
+    """
+    assert s3mirror.source_part_size(size, parts) == expected
+
+
+@pytest.mark.parametrize(
+    "size, parts",
+    [(6 * GIB, 1), (10 * MIB, 3), (2 * MIB, 2)],
+    ids=["one-part-over-5GiB", "parts-under-5MiB", "two-tiny-parts"],
+)
+def test_no_part_size_is_given_when_none_could_have_been_used(size, parts):
+    """S3 caps a part at 5 GiB, and only the last may be under 5 MiB."""
+    assert s3mirror.source_part_size(size, parts) is None

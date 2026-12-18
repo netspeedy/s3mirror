@@ -10,6 +10,7 @@ Nothing here talks to a real S3 service.
 
 import ipaddress
 import json
+import os
 import socket
 import ssl
 import subprocess
@@ -165,13 +166,39 @@ class Endpoint:
         self._process.terminate()
         self._process.wait(timeout=10)
 
-    def put(self, bucket: str, objects: dict) -> None:
+    def put(self, bucket: str, objects: dict, **extra) -> None:
         """Create the bucket if it's missing, then write each {key: body} into it."""
         existing = {b["Name"] for b in self.client.list_buckets()["Buckets"]}
         if bucket not in existing:
             self.client.create_bucket(Bucket=bucket)
         for key, body in objects.items():
-            self.client.put_object(Bucket=bucket, Key=key, Body=body)
+            self.client.put_object(Bucket=bucket, Key=key, Body=body, **extra)
+
+    def put_multipart(self, bucket: str, key: str, parts: list, **extra) -> None:
+        """Write one object as a multipart upload of these parts."""
+        self.put(bucket, {})
+        upload = self.client.create_multipart_upload(Bucket=bucket, Key=key, **extra)
+        done = []
+        for number, body in enumerate(parts, 1):
+            response = self.client.upload_part(
+                Bucket=bucket,
+                Key=key,
+                UploadId=upload["UploadId"],
+                PartNumber=number,
+                Body=body,
+            )
+            done.append({"PartNumber": number, "ETag": response["ETag"]})
+        self.client.complete_multipart_upload(
+            Bucket=bucket,
+            Key=key,
+            UploadId=upload["UploadId"],
+            MultipartUpload={"Parts": done},
+        )
+
+    def etags(self, bucket: str) -> dict:
+        """Every object's ETag as {key: etag}."""
+        listing = self.client.list_objects_v2(Bucket=bucket).get("Contents", [])
+        return {obj["Key"]: obj["ETag"] for obj in listing}
 
     def buckets(self) -> list:
         """The bucket names, sorted."""
@@ -186,6 +213,15 @@ class Endpoint:
                 body = self.client.get_object(Bucket=bucket, Key=obj["Key"])["Body"]
                 found[obj["Key"]] = body.read()
         return found
+
+
+@pytest.fixture(autouse=True)
+def isolated_run(monkeypatch):
+    """Keep the caller's S3MIRROR_* variables out of every run, and retry at once."""
+    for name in list(os.environ):
+        if name.startswith("S3MIRROR_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(s3mirror, "RETRY_DELAY", 0)
 
 
 @pytest.fixture(scope="session", name="endpoints")
@@ -304,6 +340,7 @@ class Faults:
         *,
         bucket=None,
         after: int = 0,
+        times=None,
         code: str = "AccessDenied",
         status: int = 403,
         raises=None,
@@ -312,6 +349,7 @@ class Faults:
 
         The call gets an S3 error response with `code` and `status`, or with `raises`,
         that exception is raised instead, as a timeout or a dropped connection would be.
+        With `times`, only that many calls fail, and the ones after them work again.
         """
         calls = 0
 
@@ -323,13 +361,21 @@ class Faults:
             ):
                 return None
             calls += 1
-            if calls <= after:
+            if calls <= after or (times is not None and calls > after + times):
                 return None
             if raises is not None:
                 raise raises
             return _error(code, status)
 
         self._rules[side].append((f"before-call.s3.{operation}", handler))
+
+    def tamper(self, side: str, operation: str, change) -> None:
+        """Pass every parsed response to `operation` on `side` through `change`."""
+
+        def handler(parsed, **_):
+            change(parsed)
+
+        self._rules[side].append((f"after-call.s3.{operation}", handler))
 
     def page_size(self, side: str, size: int) -> None:
         """Make listings on `side` return at most `size` keys a page."""

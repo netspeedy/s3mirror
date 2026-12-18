@@ -144,6 +144,7 @@ export default defineConfig({
           items: [
             { label: "Overview", slug: "how-it-works" },
             "how-it-works/change-detection",
+            "how-it-works/verification",
             "how-it-works/deletion",
             "how-it-works/safety",
           ],

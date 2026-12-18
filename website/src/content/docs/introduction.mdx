@@ -8,11 +8,14 @@ import NextSteps from "../../components/NextSteps.astro";
 
 s3mirror copies buckets and objects from one S3-compatible endpoint to another: AWS S3, MinIO,
 Ceph, Wasabi, Backblaze B2 or anything else that speaks the S3 API. It finds every bucket on the
-source, creates any that are missing at the destination, and copies the objects that are new or
-whose size has changed. With deletion on, which is the default, it also removes objects that exist
-only at the destination, so each destination bucket ends up matching its source.
+source, or the ones you name, creates any that are missing at the destination, and copies the
+objects that are new or changed, with their metadata, checking each copy against the source. With
+deletion on, which is the default, it also removes objects that exist only at the destination, so
+each destination bucket ends up matching its source. `--verify` checks that it does, without
+writing anything.
 
-It's one Python script built on `boto3`, with one config file that names both endpoints. There's
+It's one Python script built on `boto3`, with one config file that names both endpoints, whose keys
+can also come from the environment. There's
 no daemon and no state between runs: each run lists both sides again and works out what to do from
 scratch, which makes it easy to run from cron, a systemd timer or a CI job. The exit code tells the
 scheduler whether the run counted any errors.
@@ -21,19 +24,20 @@ scheduler whether the run counted any errors.
 
 <Steps>
 
-1. It lists the buckets on both endpoints, to check it can reach and authenticate to each. If
-   either listing fails, it stops with exit code 1 before touching anything.
+1. It lists the buckets on both endpoints, or checks each bucket you've named, to make sure it can
+   reach and authenticate to each. If that fails, it stops with exit code 1 before touching
+   anything.
 
-2. It takes the source's buckets, minus any you've excluded by name, and handles them one at a
-   time in the order the source lists them.
+2. It takes the source's buckets, or the ones you've named, minus any you've excluded, and handles
+   them one at a time.
 
 3. For each bucket, it creates the bucket at the destination if it isn't there, then lists the
-   objects on both sides and compares them by key and size. If either listing fails, it skips the
-   bucket and counts an error.
+   objects on both sides and compares them by key, size and ETag. If either listing fails, it skips
+   the bucket and counts an error.
 
-4. It copies every object that's missing at the destination or has a different size, up to 20 at
-   a time by default. Each copy streams from the source through the machine running s3mirror to
-   the destination.
+4. It copies every object that's missing at the destination or has a different size or ETag, up to
+   20 at a time by default. Each copy goes from the source through the machine running s3mirror to
+   the destination, keeps the source's metadata and ETag, and is checked against the source's MD5.
 
 5. If deletion is on, it then deletes every object in the destination bucket whose key the source
    doesn't have.
@@ -45,10 +49,10 @@ scheduler whether the run counted any errors.
 
 ## What it doesn't do
 
-s3mirror only looks at keys and sizes. Two objects with the same key and the same size count as in
-sync even if their contents differ, and it never copies metadata, tags, ACLs, storage classes,
-retention settings or older versions. [Change detection](/s3mirror/how-it-works/change-detection/)
-has the full list.
+s3mirror only compares what a listing shows: keys, sizes and ETags. A change to an object's
+metadata alone isn't noticed, though `--verify-metadata` finds it, and it never copies tags, ACLs,
+storage classes, retention settings or older versions.
+[Change detection](/s3mirror/how-it-works/change-detection/) has the full list.
 
 It only mirrors in one direction and only the buckets the source has. Buckets that exist only at
 the destination are never listed, changed or deleted, and it doesn't copy bucket settings such as

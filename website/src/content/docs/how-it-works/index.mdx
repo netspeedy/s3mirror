@@ -16,13 +16,16 @@ run it again without cleaning anything up.
 
 1. **Connection check.** It calls `ListBuckets` on the source and then on the destination. If
    either call fails, it logs the error code and message and exits 1 without changing anything. The
-   destination's bucket list isn't used for anything else, but the call still has to succeed.
+   destination's bucket list isn't used for anything else, but the call still has to succeed. When
+   you name buckets with `--bucket` or `include_buckets`, it calls `HeadBucket` on each named
+   bucket on both sides instead, and never `ListBuckets`: each must be on the source, and on the
+   destination either be there or answer a clean 404.
 
-2. **Bucket discovery.** It lists the source's buckets again and drops any named in
-   `exclude_buckets`. The rest are handled one at a time, in the order the source returned them,
-   which on most providers is alphabetical. If nothing is left, it logs `No buckets found to sync`
-   and goes straight to the summary. If this second `ListBuckets` call fails, that's counted as an
-   error and it goes straight to the summary too.
+2. **Bucket discovery.** It lists the source's buckets again, or takes the named ones, and drops
+   any in `exclude_buckets`. The rest are handled one at a time, in the order the source returned
+   them, which on most providers is alphabetical, or the order you named them. If nothing is left,
+   it logs `No buckets found to sync` and goes straight to the summary. If this second
+   `ListBuckets` call fails, that's counted as an error and it goes straight to the summary too.
 
 3. **Destination bucket.** For each bucket it calls `HeadBucket` at the destination. Only a 404,
    meaning the bucket doesn't exist, leads to a `CreateBucket` with the same name, in the
@@ -31,41 +34,46 @@ run it again without cleaning anything up.
    run moves on to the next one.
 
 4. **Listings.** It lists every object in the bucket on both sides with `ListObjectsV2`, page by
-   page, keeping each key and its size. If either listing fails, on any page, the bucket is
-   skipped with nothing copied or deleted, counted as an error, and the run moves on to the next
+   page, keeping each key, its size and its ETag. If either listing fails, on any page, the bucket
+   is skipped with nothing copied or deleted, counted as an error, and the run moves on to the next
    one.
 
 5. **Comparison.** A source object is copied if the destination has no object with that key, or
-   has one of a different size. With deletion on, every destination key the source doesn't have is
-   marked for deletion. [Change detection](/s3mirror/how-it-works/change-detection/) and
+   has one of a different size or ETag. With deletion on, every destination key the source doesn't
+   have is marked for deletion. [Change detection](/s3mirror/how-it-works/change-detection/) and
    [Deletion](/s3mirror/how-it-works/deletion/) go through both rules.
 
-6. **Copies.** The copies run in parallel. When they've all finished, failed or not, the deletions
-   run, also in parallel.
+6. **Copies.** The copies run in parallel, each checked against the source as it's made. When
+   they've all finished, failed or not, the deletions run, also in parallel.
 
 7. **Summary.** After the last bucket it prints how many buckets it processed and created, how
-   many objects it copied and deleted, the bytes transferred and, when there were any, the average
-   throughput and the error count. It exits 1 if it counted any errors and 0 otherwise.
+   many objects it copied, how many of those couldn't be verified against the source, how many it
+   deleted, the bytes transferred and, when there were any, the average throughput and the error
+   count. It exits 1 if it counted any errors and 0 otherwise.
 
 </Steps>
 
 ## How an object is copied
 
-Each copy is a `GetObject` on the source whose body is streamed into an upload at the destination
-with `boto3`'s `upload_fileobj`. Nothing is written to local disk, but every byte goes through the
-machine running s3mirror, so its network link carries each object twice: once in from the source
-and once out to the destination. There's no server-side copy, even when both endpoints are the same
-service.
+Each copy is a `HeadObject` and a `GetObject` on the source, whose body goes to the destination
+the way the source holds it: a plain object in one streamed `PutObject` with the source's MD5 as
+its `Content-MD5`, a multipart object in the same number of parts of the same size, each read into
+memory and sent with its own `Content-MD5`. That keeps the source's ETag, and lets the destination
+and s3mirror check every byte. [Verification](/s3mirror/how-it-works/verification/) has the
+detail, and what changes with `verify_checksums: false`. Nothing is written to local disk, but every byte goes through the machine running
+s3mirror, so its network link carries each object twice: once in from the source and once out to
+the destination. There's no server-side copy, even when both endpoints are the same service.
 
-Objects at or above `multipart_threshold` (8 MiB by default) are uploaded as multipart uploads in
-parts of `multipart_chunksize`, or bigger parts for an object that would otherwise need more than
-S3's limit of 10,000. The upload only sets the bucket and key, so the destination object
-gets the destination's defaults for everything else, such as storage class and encryption.
+The upload carries the source object's Content-Type, Content-Encoding, Content-Disposition,
+Content-Language, Cache-Control, Expires, website redirect and user metadata (`x-amz-meta-*`).
+Everything else, such as storage class, tags and encryption, gets the destination's defaults.
 
 Both clients sign requests with Signature Version 4 and use path-style addressing
 (`https://endpoint/bucket/key`), which most S3-compatible services expect. botocore's adaptive retry
 mode retries throttled and failed requests up to three times, so each request gets four attempts in
-all before s3mirror sees the error.
+all before s3mirror sees the error. botocore can't retry an upload whose body it has partly
+streamed, so a copy that still fails is started again from the source, up to three attempts in
+all.
 
 ## Concurrency
 
@@ -73,29 +81,32 @@ Three settings in the `performance` section decide how much runs at once:
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `max_workers` | `20` | Objects copied, or deleted, at the same time within a bucket |
-| `max_concurrency` | `10` | Threads each object's upload can use for its parts |
+| `max_workers` | `20` | Objects copied, deleted or compared at the same time within a bucket |
+| `max_concurrency` | `10` | With `verify_checksums: false`, threads each object's upload can use for its parts |
 | `max_pool_connections` | `50` | Open HTTP connections each of the two clients keeps |
 
 Buckets are always handled one after another; only the objects within a bucket run in parallel.
-Large objects are read from the source in parts and held in memory until they're uploaded, so
-raising `max_workers`, `max_concurrency` and `multipart_chunksize` together raises memory use as well
-as throughput. `--workers` overrides `max_workers` for one run.
+Each multipart object is copied one part at a time, with the part held in memory, so memory use
+is about `max_workers` times the largest part being copied: 512 MiB parts and 20 workers can take
+10 GiB. `--workers` overrides `max_workers` for one run.
 
 ## What a run counts as an error
 
-The error count, and so the exit code, covers objects that failed to copy, objects that failed to
-delete, destination buckets that couldn't be checked or created, buckets whose objects couldn't be
-listed on either side, and a failed listing of the source's buckets. A bucket that couldn't be
-checked, created or listed is skipped, so a run that reports `COMPLETED SUCCESSFULLY` and exits 0
-mirrored every bucket it found. [Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a failed
+The error count, and so the exit code, covers objects that failed to copy, including a copy that
+failed its checks three times, objects that failed to delete, destination buckets that couldn't be
+checked or created, buckets whose objects couldn't be listed on either side, and a failed listing
+of the source's buckets. A bucket that couldn't be checked, created or listed is skipped, so a run
+that reports `COMPLETED SUCCESSFULLY` and exits 0 mirrored every bucket it found. A copy that
+couldn't be verified against the source isn't an error: it's counted in the summary and named in
+a warning. [Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a failed
 listing never leads to deletions.
 
 ## Read on
 
 <NextSteps
   links={[
-    { title: "Change detection", href: "/s3mirror/how-it-works/change-detection/", description: "The key-and-size rule, and what it doesn't notice." },
+    { title: "Change detection", href: "/s3mirror/how-it-works/change-detection/", description: "The key, size and ETag rule, and what it doesn't notice." },
+    { title: "Verification", href: "/s3mirror/how-it-works/verification/", description: "How each copy is checked, and checking a mirror with --verify." },
     { title: "Deletion", href: "/s3mirror/how-it-works/deletion/", description: "Which objects are deleted, when, and how to stop it." },
     { title: "Safety", href: "/s3mirror/how-it-works/safety/", description: "Permissions, TLS and checks before a run that can delete." },
     { title: "Logging", href: "/s3mirror/reference/logging/", description: "Every line a run prints, and where it goes." },

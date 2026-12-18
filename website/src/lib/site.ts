@@ -147,7 +147,7 @@ export const product = {
   name: "s3mirror",
   description:
     "Mirrors buckets and objects from one S3-compatible endpoint to another, copying what's new or " +
-    "changed in size and removing what the source no longer has.",
+    "changed with its metadata, checking every copy, and removing what the source no longer has.",
 };
 
 /** The line under "Browse the docs" on the home page. */
