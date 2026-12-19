@@ -30,7 +30,6 @@ jobs:
     if: |
       github.event_name == 'workflow_dispatch' ||
       (
-        github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'pull_request' &&
         (
           github.event.workflow_run.actor.login == 'dependabot[bot]' ||
@@ -163,6 +162,7 @@ jobs:
           CANDIDATE_PRS: ${{ steps.candidates.outputs.prs }}
           TRIGGERING_HEAD_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
           TRIGGERING_RUN_URL: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.html_url || '' }}
+          TRIGGERING_CONCLUSION: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion || '' }}
         run: |
           set -euo pipefail
 
@@ -215,6 +215,17 @@ jobs:
               --json databaseId,headSha,event,conclusion,url \
               --jq '.[] | select((.event == "pull_request" or .event == "workflow_dispatch") and .headSha == "'"${head_sha}"'" and .conclusion == "success") | @base64' \
               | head -n1
+          }
+
+          # "<what happened> <url>" when a head's newest run of a workflow didn't pass and none passed or is still going.
+          failed_run() {
+            gh api "repos/${GH_REPO}/actions/runs?head_sha=$2&per_page=100" --jq '
+              [.workflow_runs[] | select(.name == "'"$1"'" and (.event == "pull_request" or .event == "workflow_dispatch"))]
+              | select(length > 0 and all(.[]; .status == "completed" and .conclusion != "success"))
+              | max_by(.id)
+              | ({failure: "failed", timed_out: "timed out", startup_failure: "failed to start",
+                  action_required: "is waiting for approval", cancelled: "was cancelled"}[.conclusion] // empty)
+                + " " + .html_url'
           }
 
           validation_runs_for_head() {
@@ -360,13 +371,20 @@ jobs:
 
             if [ -n "${TRIGGERING_HEAD_SHA:-}" ] && [ "${TRIGGERING_HEAD_SHA}" != "${head_sha}" ]; then
               skipped=$((skipped + 1))
-              summary_row "${link}" skipped "The successful workflow run was for an older PR head revision."
+              summary_row "${link}" skipped "The workflow run was for an older PR head revision."
               continue
             fi
 
-            if [ -n "${TRIGGERING_RUN_URL:-}" ]; then
+            # A sweep started by a run that didn't pass only reports; it never merges.
+            if [ -n "${TRIGGERING_RUN_URL:-}" ] && [ "${TRIGGERING_CONCLUSION}" = success ]; then
               validation_detail=" Verified lint workflow for the current PR head revision: ${TRIGGERING_RUN_URL}."
-            elif ! validation_detail="$(validation_runs_for_head "${head_sha}")"; then
+            elif [ -n "${TRIGGERING_RUN_URL:-}" ] || ! validation_detail="$(validation_runs_for_head "${head_sha}")"; then
+              failure="$(failed_run "Lint (Pull Requests)" "${head_sha}")"
+              if [ -n "${failure}" ]; then
+                failed=$((failed + 1))
+                summary_row "${link}" failed "Lint (Pull Requests) ${failure% *} on its current head ${head_sha:0:7}, so it isn't merged: ${failure##* }"
+                continue
+              fi
               skipped=$((skipped + 1))
               summary_row "${link}" skipped "Required validation workflow has not succeeded for the current PR head revision."
               continue
