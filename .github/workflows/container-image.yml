@@ -90,6 +90,12 @@ jobs:
           persist-credentials: false
           ref: ${{ env.CHECKOUT_REF }}
 
+      - name: Compute build metadata
+        id: prep
+        run: |
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Use the Docker Hub mirror
         id: docker-hub-mirror
         if: env.DOCKER_HUB_MIRROR != ''
@@ -119,15 +125,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-
-      # Only for the labels and annotations; the published tags come from the next step.
-      - name: Extract image metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}},value=${{ env.RELEASE_REF }}
 
       - name: Compute publish tags
         id: publish_tags
@@ -165,7 +162,34 @@ jobs:
           echo "Unsupported publish ref: ${ref_name}" >&2
           exit 1
 
+      - name: Build for this runner to read the labels
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: s3mirror:labels
+          cache-from: type=gha
+          build-args: |
+            VERSION=${{ env.RELEASE_REF }}
+            VCS_REF=${{ steps.prep.outputs.source_sha }}
+            BUILD_DATE=${{ steps.prep.outputs.build_date }}
+
+      # The index and each platform's manifest carry the same OCI set as the image's labels.
+      - name: Turn the labels into annotations
+        id: annotations
+        shell: bash
+        run: |
+          {
+            echo 'annotations<<EOF'
+            docker image inspect s3mirror:labels --format '{{json .Config.Labels}}' |
+              jq -r 'to_entries[] | select(.key | startswith("org.opencontainers.image."))
+                | "index:\(.key)=\(.value)", "manifest:\(.key)=\(.value)"'
+            echo 'EOF'
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Build and publish image
+        id: push
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -173,12 +197,30 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.publish_tags.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          annotations: ${{ steps.meta.outputs.annotations }}
+          annotations: ${{ steps.annotations.outputs.annotations }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: true
           sbom: true
+          build-args: |
+            VERSION=${{ env.RELEASE_REF }}
+            VCS_REF=${{ steps.prep.outputs.source_sha }}
+            BUILD_DATE=${{ steps.prep.outputs.build_date }}
+
+      # From the workflow's commit, so a replayed tag that predates the script is checked too.
+      - name: Check out the image check
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .image-check
+          sparse-checkout: scripts/release/check-image.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check the image's platforms and labels
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: bash .image-check/scripts/release/check-image.sh "${IMAGE_NAME}@${DIGEST}"
 
       - name: Write workflow summary
         run: |
