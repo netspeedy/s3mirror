@@ -239,6 +239,18 @@
   sweep needs attention", which the run's last step opens or adds to
   (`scripts/release/automated-pr-issue.sh`) and which closes itself once every
   pull request it names has merged, been closed or gone through a run cleanly.
+- Dependabot Merge also runs every day at 06:20 UTC, for its refresh job alone,
+  which merges `main` into any Dependabot pull request that has fallen behind
+  it; a dispatch runs the refresh too, after the merges. Dependabot rebases
+  only when its update conflicts, so a pull request whose Lint failed against
+  an older `main` would never run it again. `scripts/release/refresh-stale.sh`
+  and `refresh-from-main.sh` (byte-identical to cctx's and access's copies)
+  make the merge through GitHub's merge API with `AUTOMATION_AUTOMERGE_TOKEN`,
+  marked `[dependabot skip]` so Dependabot keeps managing the branch. GitHub
+  signs it as netspeedybot's, so the per-commit check accepts it, and the Lint
+  run its push starts is netspeedybot's too, which is why the merge job's
+  `workflow_run` condition admits that actor as well as Dependabot; the
+  candidate step still only takes Dependabot's pull requests.
 - Container Image and Publish Homebrew Formula only publish tags that are on
   `main` and match `s3mirror.py --version`; a candidate matches the version
   it's a candidate for.
