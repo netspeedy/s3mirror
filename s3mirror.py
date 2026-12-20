@@ -40,7 +40,7 @@ import yaml
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 
 # ==========================================
 # DEFAULT CONFIGURATION
