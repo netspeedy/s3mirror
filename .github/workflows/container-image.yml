@@ -220,7 +220,10 @@ jobs:
       - name: Check the image's platforms and labels
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-        run: bash .image-check/scripts/release/check-image.sh "${IMAGE_NAME}@${DIGEST}"
+          SOURCE_SHA: ${{ steps.prep.outputs.source_sha }}
+        run: |
+          bash .image-check/scripts/release/check-image.sh --expect-version "${RELEASE_REF}" --expect-revision "${SOURCE_SHA}" \
+            --annotations "${IMAGE_NAME}@${DIGEST}"
 
       - name: Write workflow summary
         run: |

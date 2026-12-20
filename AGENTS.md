@@ -165,23 +165,26 @@
   an empty `DOCKER_HUB_MIRROR` turns the step off. A new job that pulls from
   Docker Hub needs the same step, copied as it is.
 - The image carries the full OCI label set. The Dockerfile sets title,
-  description, vendor, licences, source and url (the Pages site), and
-  Container Image passes only version (the release tag), revision and created,
-  as build arguments, which the Dockerfile reads last so they don't invalidate
-  the cached layers. Don't hand `docker/metadata-action`'s labels to the build
-  again: they override the Dockerfile's with the GitHub repository's
-  description and URL. Before pushing, Container Image builds the image once
-  for the runner and copies its `org.opencontainers.image.*` labels into
-  `index:` and `manifest:` annotations, so the index and each platform's
-  manifest carry the same set. After the push,
-  `scripts/release/check-image.sh` inspects the image by digest and fails the
-  run unless it lists `linux/amd64` and `linux/arm64` and every label is
-  present and non-empty on both. Automated Release Candidate waits on that
-  run, and Promote Release Candidate runs the same check on the candidate's
-  image before it tags stable. Both take the script from the workflow's own
-  commit, so a replay of a tag from before the check still runs it, and fails,
-  because those images have no vendor label. The script is byte-identical to
-  the copies in the other netspeedy image repositories; change them together.
+  description, vendor, licences, source and url (the Pages site), and Container
+  Image passes only version (the release tag), revision and created, as build
+  arguments, which the Dockerfile reads last so they don't invalidate the cached
+  layers. Don't hand `docker/metadata-action`'s labels to the build again: they
+  override the Dockerfile's with the GitHub repository's description and URL.
+  Before pushing, Container Image builds the image once for the runner and
+  copies its `org.opencontainers.image.*` labels into `index:` and `manifest:`
+  annotations, so the index and each platform's manifest carry the same set.
+  After the push, `scripts/release/check-image.sh` inspects the image by digest
+  and fails the run unless it lists `linux/amd64` and `linux/arm64`, every label
+  is present and non-empty on both, version and revision are the release tag and
+  its commit, and the index and manifest annotations match the labels. Automated
+  Release Candidate waits on that run, and Promote Release Candidate runs the
+  same check on the candidate's image, against the candidate's tag and commit,
+  before it tags stable. Both take the script from the workflow's own commit.
+  Don't replay a tag older than v1.3.1: the check runs only after the push, so
+  the replay rebuilds that release from its own Dockerfile, which has no vendor
+  label, and retags it (`latest` too, for a stable tag) with fewer labels than
+  its image has now before the run fails. The script is byte-identical to the
+  copies in the other netspeedy image repositories; change them together.
 - Releases are tagged `vX.Y.Z`, and each one is a release candidate,
   `vX.Y.Z-rc.N`, first. `scripts/release/next-release.sh` picks the version
   from the commit subjects since the last stable tag, and the release
