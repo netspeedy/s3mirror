@@ -4,7 +4,7 @@ import warnings
 
 import urllib3
 
-from tests.conftest import endpoint_config
+from tests.conftest import endpoint_config, logged
 
 OBJECTS = {"exports/2026-11-01.csv": b"export 1"}
 
@@ -20,8 +20,8 @@ def test_certificates_are_checked_by_default(tls_source, destination, run):
     code, output = run(config)
 
     assert code == 1, output
-    assert "CERTIFICATE_VERIFY_FAILED" in output
-    assert "Connection verification failed - aborting" in output
+    failed = logged(output, "Connection failed", side="source")
+    assert failed and "CERTIFICATE_VERIFY_FAILED" in failed[0]["error"]
     assert not destination.buckets()
 
 
@@ -40,7 +40,7 @@ def test_a_ca_bundle_path_trusts_the_certificate(tls_source, destination, run):
 
     assert code == 0, output
     assert destination.objects("app-data") == OBJECTS
-    assert "verification is off" not in output
+    assert not logged(output, "TLS verification off")
 
 
 def test_turning_verification_off_says_so_once(tls_source, destination, run):
@@ -57,8 +57,9 @@ def test_turning_verification_off_says_so_once(tls_source, destination, run):
 
     assert code == 0, output
     assert destination.objects("app-data") == OBJECTS
-    assert output.count("⚠ TLS certificate verification is off for the source") == 1
-    assert "verification is off for the destination" not in output
+    assert len(logged(output, "TLS verification off", side="source")) == 1
+    assert not logged(output, "TLS verification off", side="destination")
+    assert "InsecureRequestWarning" not in output
     insecure = urllib3.exceptions.InsecureRequestWarning
     assert not [w for w in caught if issubclass(w.category, insecure)]
 
@@ -75,4 +76,4 @@ def test_urllib3_warnings_stay_on_when_both_sides_verify(
 
     assert code == 0, output
     assert not silenced
-    assert "verification is off" not in output
+    assert not logged(output, "TLS verification off")

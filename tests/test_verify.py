@@ -3,6 +3,8 @@
 # pytest passes fixtures as arguments, so a test that needs several takes several.
 # pylint: disable=too-many-arguments,too-many-positional-arguments
 
+from tests.conftest import logged
+
 MIB = 1024**2
 OBJECTS = {
     "objects/ab/ab" + "0" * 62: b"chunk",
@@ -27,10 +29,20 @@ def test_verify_passes_after_a_mirror(source, config, run):
     code, output = run(config, "--verify-metadata")
 
     assert code == 0, output
-    assert (
-        "Verify: MATCH buckets=1 objects=5 missing_buckets=0 missing=0 extra=0 "
-        "size=0 etag=0 metadata=0 errors=0"
-    ) in output
+    assert logged(
+        output,
+        "Run finished",
+        result="success",
+        buckets="1",
+        failed="0",
+        objects="5",
+        missing_buckets="0",
+        missing="0",
+        extra="0",
+        size_differs="0",
+        etag_differs="0",
+        metadata_differs="0",
+    )
 
 
 def test_verify_reports_each_difference_and_writes_nothing(
@@ -50,14 +62,25 @@ def test_verify_reports_each_difference_and_writes_nothing(
     code, output = run(config, "--verify")
 
     assert code == 1, output
-    assert (
-        "Verify: MISMATCH buckets=1 objects=5 missing_buckets=0 missing=1 extra=1 "
-        "size=1 etag=1 metadata=- errors=0"
-    ) in output
-    assert "1 missing on the destination" in output
-    assert "- state.json" in output
-    assert "- stray.txt" in output
-    assert "- dists/stable/InRelease (src:" in output
+    finished = logged(
+        output,
+        "Run finished",
+        result="failed",
+        objects="5",
+        missing="1",
+        extra="1",
+        size_differs="1",
+        etag_differs="1",
+    )
+    assert finished and "metadata_differs" not in finished[0]
+    for key, kind in [
+        ("state.json", "missing"),
+        ("stray.txt", "extra"),
+        ("big.bin", "size"),
+        ("dists/stable/InRelease", "etag"),
+    ]:
+        assert logged(output, "Object differs", key=key, difference=kind), key
+    assert logged(output, "Bucket differs", bucket="backups", level="ERROR")
     assert destination.objects("backups") == before
 
 
@@ -79,8 +102,14 @@ def test_verify_metadata_finds_a_header_that_differs(source, destination, config
     code, output = run(config, "--verify-metadata")
 
     assert code == 1, output
-    assert "metadata=1 errors=0" in output
-    assert "- state.json (Content-Type, x-amz-meta-backup-format)" in output
+    assert logged(output, "Run finished", metadata_differs="1")
+    assert logged(
+        output,
+        "Object differs",
+        key="state.json",
+        difference="metadata",
+        headers="Content-Type,x-amz-meta-backup-format",
+    )
 
 
 def test_verify_doesnt_create_a_missing_bucket(source, destination, config, run):
@@ -90,8 +119,8 @@ def test_verify_doesnt_create_a_missing_bucket(source, destination, config, run)
     code, output = run(config, "--verify")
 
     assert code == 1, output
-    assert "Bucket missing on the destination" in output
-    assert "Verify: MISMATCH buckets=1 objects=4 missing_buckets=1 missing=4" in output
+    assert logged(output, "Bucket missing", bucket="backups", side="destination")
+    assert logged(output, "Run finished", missing_buckets="1", missing="4")
     assert not destination.buckets()
 
 
@@ -104,7 +133,8 @@ def test_verify_compares_sizes_only_when_told_to(source, destination, config, ru
     code, output = run(config, "--verify")
 
     assert code == 0, output
-    assert "etag=- metadata=- errors=0" in output
+    finished = logged(output, "Run finished", result="success")
+    assert finished and "etag_differs" not in finished[0]
 
 
 def test_a_failed_listing_makes_the_verdict_incomplete(source, config, run, faults):
@@ -115,5 +145,5 @@ def test_a_failed_listing_makes_the_verdict_incomplete(source, config, run, faul
     code, output = run(config, "--verify")
 
     assert code == 1, output
-    assert "Verify: INCOMPLETE buckets=0" in output
-    assert "errors=1" in output
+    assert logged(output, "Listing failed", bucket="backups", side="destination")
+    assert logged(output, "Run finished", result="failed", buckets="1", failed="1")

@@ -133,6 +133,14 @@
 - Keep exit codes stable: 0 for a run with no counted errors, 1 for counted
   errors, a failed connection check, a config problem or a fatal error, 2 for a
   usage error, 130 for Ctrl+C and 143 for SIGTERM. Schedulers alert on them.
+- Log through the events near the top of `s3mirror.py`: a fixed phrase and its fields,
+  `event("Copy retry", bucket=..., key=...)`, on the logger for its component. The
+  formatter, field rendering and `event()`/`startup()` helpers there are a copy of
+  infra-backup's (`backup/infra_backup.py` in netspeedy/containers), reflowed for black and
+  Python 3.11; change both copies together. Each line on the `classic` logger beside an
+  event is `--log-format classic`, the output from before 1.4.0, kept line for line: leave
+  those lines alone, and when a change has to touch one, compare classic output with
+  v1.3.1's on the same run.
 - Never log or print secret keys, or access key IDs in full. Debug output and
   `--show-config` shorten access key IDs with `redact_key_id()`, and
   `--show-config` redacts both secret keys.

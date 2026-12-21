@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.conftest import logged
+
 AWS_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
 AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 
@@ -54,6 +56,5 @@ def test_debug_output_hides_a_short_key_id(source, config, run):
     code, output = run(config, "--debug")
 
     assert code == 0, output
-    assert "Source access key: ***" in output
-    assert "Destination access key: AKIA...MPLE" in output
+    assert logged(output, "Settings", source_key="***", destination_key="AKIA...MPLE")
     assert "mini..." not in output

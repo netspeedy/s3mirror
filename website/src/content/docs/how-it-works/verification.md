@@ -43,10 +43,11 @@ When the copy's ETag comes out different from the source's, s3mirror keeps the c
 part it sent was checked on arrival, and logs a warning naming the object:
 
 ```text title="Output"
-    ⚠ mp-5.5mib.bin: copied, but its part sizes couldn't be worked out, so the copy isn't verified against the source (source ETag 783ad7bdec566c77c63f48cad4126850-3, copy 293d9a1a8960964eea9c3b66c9572601-3)
+2026-12-21T20:06:56Z WARN  copy       Copy not verified | bucket=media key=mp-5.5mib.bin reason=part_sizes_unknown source_etag=8566005f3ace2afd80cb7f21c95ef772-3 copy_etag=ee291b342fe3ca416603c0d54c60ca04-3
 ```
 
-The summary counts them under `Copied`. That happens when an object was uploaded with parts that
+They count as copied, and the bucket's `Bucket finished` line and the run's `Run finished` line say
+how many as `unverified`. That happens when an object was uploaded with parts that
 aren't a whole number of MiB, with uneven parts, or with parts smaller than the range allows for
 its size. A ten-MiB object in two 5 MiB parts is one: 8 MiB parts fit it too, and the power of two
 wins. With `compare: etag`, an object like this is copied again on every run, and `--verify`
@@ -95,22 +96,16 @@ and compares the metadata s3mirror copies, naming each header that differs. That
 object, spread across `max_workers`.
 
 ```text title="Output"
-  Source: 8 objects
-  Destination: 8 objects
-  ✗ 1 with a different ETag
-    - objects/ab/ab87f68371b28954707ebb92afee7ccffb74c6f71ec8fea8a98cf6104289585b (src:c564a2d3f6ff28fe08104ce4a4e8615f != dst:5be96653b58243813f5d1926bfbba2db)
-
-======================================================================
-VERIFY SUMMARY
-======================================================================
-Duration: 0.0s (0s)
-Verify: MISMATCH buckets=1 objects=8 missing_buckets=0 missing=0 extra=0 size=0 etag=1 metadata=- errors=0
-======================================================================
+2026-12-21T20:06:56Z WARN  verify     Object differs | bucket=backups key=objects/ab/ab00000000000000000000000000000000000000000000000000000000000003 difference=etag source=e5da8d1504b6764d37c317433caebc12 destination=0405ba8550de49d5ec1180472ef9cc64
+2026-12-21T20:06:56Z ERROR verify     Bucket differs | bucket=backups missing=0 extra=0 size_differs=0 etag_differs=1
+2026-12-21T20:06:56Z INFO  bucket     Bucket finished | result=failed bucket=backups objects=8 duration=0s
+2026-12-21T20:06:56Z INFO  verify     Run finished | result=failed buckets=1 failed=1 objects=8 missing_buckets=0 missing=0 extra=0 size_differs=0 etag_differs=1 duration=0s
 ```
 
-The `Verify:` line is the verdict, with the same fields every time. It's `MATCH` when everything
-matched, `MISMATCH` when anything differed, and `INCOMPLETE` when a bucket couldn't be listed in
-full or an object's metadata couldn't be read, since a bucket that wasn't checked can't be said to
-match. A field shows `-` when that comparison wasn't made. `--verify` exits 0 for `MATCH` and 1
-otherwise. Any other verdict is logged as an error, so with `--quiet` the console shows it along
-with any failed calls, and nothing at all for a `MATCH`.
+The `Run finished` line is the verdict, with the same fields every time. Its `result` is `success`
+when everything matched, and `failed` when anything differed or a bucket couldn't be checked: one
+that couldn't be listed in full, or whose objects' metadata couldn't be read, can't be said to
+match. `failed` counts those buckets, and a count is left out when that comparison wasn't made.
+`--verify` exits 0 for `success` and 1 otherwise. A bucket that differs gets a `Bucket differs`
+error line with its counts, so with `--quiet` the console shows those along with any failed calls,
+and nothing at all when everything matched.

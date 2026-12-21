@@ -1,154 +1,182 @@
 ---
 title: Logging
-description: Where s3mirror's output goes for each combination of flags, the format of the console and the log file, and what each line means.
+description: Where s3mirror's output goes for each combination of flags, the line format, JSON and the journal, and what each line means.
 ---
 
-s3mirror logs to two places: the console, always, and a file, when you pass `--log-file`. The
-console level depends on the flags; the file always gets everything.
+s3mirror logs to the console, and to a file as well when you pass `--log-file`. Info and debug
+lines go to standard output, warnings and errors to standard error. How much the console shows
+depends on the flags; the file always gets everything.
 
 ## Console level
 
-| Flags | Console shows | Line format |
-| --- | --- | --- |
-| none | Progress and the summary (info and above) | The message alone |
-| `--debug` | Everything (debug and above) | `[LEVEL] message` |
-| `--quiet` | Errors only | The message alone |
-| `--quiet --debug` | Errors only | `[LEVEL] message` |
-| `--log-file` | Errors only | The message alone |
-| `--log-file --debug` | Everything | `[LEVEL] message` |
-| `--log-file --quiet` | Errors only | The message alone |
+| Flags | Console shows |
+| --- | --- |
+| none | Info and above: the start-up block, the connection checks, a line per bucket and the run's result |
+| `--debug` | Everything, debug included |
+| `--quiet` | Errors only |
+| `--quiet --debug` | Errors only |
+| `--log-file` | Errors only |
+| `--log-file --debug` | Everything |
+| `--log-file --quiet` | Errors only |
 
-`--quiet` wins over `--debug` for the level, but `--debug` still adds the level prefix. When
-standard output is a terminal, `--debug` also colours the level names.
+`--quiet` wins over `--debug`. Two things aren't log lines: the usage message for a bad flag, which
+goes to standard error, and the configuration `--show-config` prints.
 
-Every log line goes to standard output, errors included. Three things go to standard error instead,
-because they happen before logging starts: config file errors (`Error: Config file not found: ...`
-and the like), usage errors from bad flags, and a Python traceback if the log file can't be opened.
+## The line format
 
-## The log file
+Each line starts with the time in UTC, the level and the component, then says what happened, with
+its details as `key=value` fields after a `|`:
 
-With `--log-file`, every line at debug level and above is appended to the file, with a timestamp
-and the level padded to eight characters. Each run starts with a session header:
-
-```text title="s3mirror.log"
-2026-11-05 08:10:55 [INFO    ] 
-2026-11-05 08:10:55 [INFO    ] ######################################################################
-2026-11-05 08:10:55 [INFO    ] # NEW SESSION: 2026-11-05 08:10:55
-2026-11-05 08:10:55 [INFO    ] ######################################################################
-2026-11-05 08:10:55 [INFO    ] ======================================================================
-2026-11-05 08:10:55 [INFO    ] S3 BUCKET MIRROR
-2026-11-05 08:10:55 [INFO    ] Session started: 2026-11-05 08:10:55
-2026-11-05 08:10:55 [INFO    ] ======================================================================
-2026-11-05 08:10:55 [DEBUG   ] ======================================================================
-2026-11-05 08:10:55 [DEBUG   ] INITIALIZATION
-2026-11-05 08:10:55 [DEBUG   ] ======================================================================
-2026-11-05 08:10:55 [DEBUG   ] Source endpoint: https://s3.source.example.com
+```text title="Output"
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
 ```
 
-The file is never truncated or rotated by s3mirror. It's opened when the run starts and closed when
-it ends, so any log rotation tool can rotate it between runs.
+The level is `DEBUG`, `INFO`, `WARN` or `ERROR`. The level and the component are padded, so what
+follows lines up. The event, `Bucket finished` here, is always worded the same, so you can grep for
+it, and a field's value is quoted only when it holds a space, a quote or `=`. Sizes are in powers of
+1024 (`KiB`, `MiB`, `GiB`), durations look like `42s`, `5m29s` or `1h12m`, and counts are plain
+numbers. A record that runs over several lines, such as a traceback, has the prefix on every line.
+
+| Component | Lines |
+| --- | --- |
+| `sync` | A mirror run as a whole: its start-up block, the connection checks, signals and its result |
+| `verify` | The same for a `--verify` run, and the differences it finds |
+| `bucket` | Each bucket: creating it, listing it, held-back deletes and the line it finishes with |
+| `copy` | Each object copied, retried, or copied without being verified |
+| `delete` | Each object deleted, or that couldn't be |
+| `s3` | Warnings from botocore and urllib3 themselves |
+
+## The start-up block
+
+A run starts with what started, then the settings it runs with:
+
+```text title="Output"
+2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
+2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
+2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
+2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
+2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
+2026-12-21T20:06:55Z INFO  sync         Workers:      20
+2026-12-21T20:06:55Z INFO  sync         Delete limit: 25%
+2026-12-21T20:06:55Z INFO  sync         Compare:      etag
+2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+```
+
+`Buckets` is how many buckets you named with `--bucket` or `include_buckets`, less any you
+excluded, or `all on the source`. `Delete limit` is `max_delete_percent`, with any per-bucket limits
+in brackets after it, `none` when there's no limit, or `deletes off` with `--no-delete` or
+`delete_extraneous: false`. `Verify` is `checksums` when each copy is checked against the source's
+ETag and `off` with `verify_checksums: false`. A `--verify` run says `verify started` instead,
+leaves out the delete limit and `Compare`, and its `Verify` says what it compares, such as
+`keys, sizes and ETags`.
+
+## What each line means
+
+Every bucket ends with one `Bucket finished` line, and every run that got as far as its start-up
+block ends with one `Run finished` line, both at info whatever happened. When something failed, an
+error line saying what comes first.
+
+| Level | Event | Fields |
+| --- | --- | --- |
+| Info | `Source connected`, `Destination connected` | `buckets` on that side, or with named buckets, `named` and, on the destination, `present` |
+| Info | `Buckets excluded` | `count` and `names` of the source's buckets that `exclude_buckets` left out |
+| Info | `Bucket created` | `bucket`, and the `region` it was created in |
+| Info | `Bucket finished` | `result`, `bucket`, `objects` on the source, then for a mirror `copied`, `deleted` and the `size` copied, then `errors` and `unverified` when there were any, and `duration` |
+| Info | `Run finished` | `result`, the number of `buckets` and how many `failed`, then the run's totals, and `duration` |
+| Warning | `TLS verification off` | `side`, once for each endpoint with `verify_ssl: false` |
+| Warning | `No buckets to mirror`, `No buckets to verify` | |
+| Warning | `Copy retry`, `Part retry` | `bucket`, `key`, the `part` for a part, the `attempt` coming up, the `wait` before it and the `error` |
+| Warning | `Copy not verified` | `reason` (`part_sizes_unknown` or `etag_not_md5`), `source_etag` and `copy_etag` |
+| Warning | `Copy has a multipart ETag` | An object over 5 GiB whose content matched the source's MD5 |
+| Warning | `Expires not copied` | An `Expires` header that isn't a date |
+| Warning | `Upload abort failed` | A failed multipart upload that couldn't be aborted |
+| Warning | `Object differs` | With `--verify`, the first five keys of each kind of `difference`: `missing`, `extra`, `size`, `etag` or `metadata`. The rest are debug lines |
+| Warning | `Stopping`, `Stopping now` | The `signal` that's stopping the run |
+| Error | `Config unusable` | The config `file` and one `error` per problem |
+| Error | `Connection failed` | The `side`, its `status_code` if it answered, and the `error` |
+| Error | `Bucket not found`, `Bucket check failed` | A named bucket the source doesn't have, or a `HeadBucket` that answered neither yes nor a clean 404 |
+| Error | `Listing buckets failed`, `Listing failed` | A bucket list, or one bucket's object listing on one `side`, that didn't finish |
+| Error | `Bucket create failed` | |
+| Error | `Copy failed`, `Delete failed` | The object's `key` and the `error`. A failed copy has a `hint` when the store's ETags may not be MD5s |
+| Error | `Deletes held back` | The `deletes` over the `limit`, out of the `objects` at the destination |
+| Error | `Metadata read failed` | With `--verify-metadata` |
+| Error | `Bucket missing` | With `--verify`, a bucket the destination doesn't have |
+| Error | `Bucket differs` | With `--verify`, the bucket's count of each kind of difference |
+| Error | `Stopped` | The `signal` that stopped the run |
+| Error | `Unexpected error` | The `error`, with its traceback |
+
+`result` is `success`, `failed` or `stopped`, and matches the [exit code](/s3mirror/reference/exit-codes/):
+0, 1, and 130 or 143. A mirror's `Run finished` has the totals `copied`, `deleted` and `size`, and
+`unverified` when some copies weren't verified. A check's has the `objects` it compared and the
+counts `missing_buckets`, `missing`, `extra`, `size_differs`, `etag_differs` and
+`metadata_differs`, leaving out a count whose comparison wasn't made.
 
 ## A bucket at debug level
 
-This is one bucket from a log file, from the session above: one object changed size, one changed
-its content at the same size, one is new, and one exists only at the destination.
-
-```text title="s3mirror.log"
-2026-11-05 08:10:55 [INFO    ]   Source: 4 objects
-2026-11-05 08:10:55 [INFO    ]   Destination: 3 objects
-2026-11-05 08:10:55 [DEBUG   ]   Calculating differences...
-2026-11-05 08:10:55 [DEBUG   ]     Changed: config/settings.json (src:2.3KB != dst:2.1KB)
-2026-11-05 08:10:55 [DEBUG   ]     Changed: exports/2026-11-02.csv (ETag src:9ae4c16917a993b377bf0c1fbe40d3e3 != dst:fce8ed52ad0bc010cd9a8dd97f615e98)
-2026-11-05 08:10:55 [DEBUG   ]     New file: exports/2026-11-03.csv (48.7KB)
-2026-11-05 08:10:55 [DEBUG   ]   Files to delete: 1
-2026-11-05 08:10:55 [DEBUG   ]     - exports/old-report.csv
-2026-11-05 08:10:55 [INFO    ]   Actions: 3 to copy (100.8KB), 1 to delete
-2026-11-05 08:10:55 [DEBUG   ]   Starting parallel copy (20 workers)...
-2026-11-05 08:10:55 [DEBUG   ]     ✓ config/settings.json [2.3KB]
-2026-11-05 08:10:55 [DEBUG   ]     ✓ exports/2026-11-02.csv [49.8KB]
-2026-11-05 08:10:55 [DEBUG   ]     ✓ exports/2026-11-03.csv [48.7KB]
-2026-11-05 08:10:55 [INFO    ]   ✓ Copied 3 objects in 0.0s (45.0MB/s)
-2026-11-05 08:10:55 [DEBUG   ]   Starting parallel delete (20 workers)...
-2026-11-05 08:10:55 [DEBUG   ]     ✓ Deleted: exports/old-report.csv
-2026-11-05 08:10:55 [INFO    ]   ✓ Deleted 1 objects in 0.0s
-2026-11-05 08:10:55 [INFO    ]   ✓ Bucket completed in 0.0s
-2026-11-05 08:10:55 [DEBUG   ]   Bucket stats: copied=3, deleted=1, errors=0
-```
-
-`Files to delete` lists at most five keys, followed by `... and N more`; the `✓ Deleted:` lines
-name every key. In `Bucket stats`, `copied` is for this bucket, but `deleted` and `errors` are
-totals for the run so far.
-
-## What each level holds
-
-**Info** is the run's progress: the banner, the two connection checks, the excluded buckets, then
-for each bucket its `[n/N]: name` header, a `Created bucket` line if it was created, the object
-counts on each side, the `Actions:` line, the copy and delete totals with their timings, or
-`Already synchronized (no changes needed)`, and the bucket's time. Then the summary. With
-`--verify`, each bucket's `✓ Destination matches` and a matching verdict are info too.
-
-**Warning** marks a risk or something that didn't happen:
-`⚠ TLS certificate verification is off for the source` (or `destination`),
-`No buckets found to sync`, `Skipping bucket due to HeadBucket failure`, `due to creation failure`
-or `due to listing failure`, `Retrying <key> (attempt 2 of 3): ...`,
-`⚠ <key>: copied, but its part sizes couldn't be worked out, so the copy isn't verified against the source`,
-`⚠ N copies not verified against the source`, `⚠ N objects failed to copy` or `failed to delete`,
-`⚠ Errors encountered: N` in the summary, `Stopping: dropping the queued work ...`,
-`Operation cancelled by user (Ctrl+C)` and `Operation stopped by SIGTERM`. With `--verify`, each
-kind of difference (`✗ 1 with a different ETag`) and its first five keys are warnings.
-
-**Error** is a failed call: the connection check (`✗ Source connection FAILED` with the error code,
-message and HTTP status, or for named buckets `✗ Source bucket not found: <bucket>` and
-`✗ Destination bucket <bucket> can't be checked`), `Failed to list source buckets`,
-`Failed to check bucket on destination`, `Failed to create bucket`,
-`Failed to list objects in <bucket> on the source` or `on the destination`, `Failed to copy <key>`
-after its last attempt, `Failed to delete <key>`, `Failed to read the metadata of <key>` with
-`--verify-metadata`, a `Verify:` verdict other than `MATCH`, and `FATAL ERROR` with a traceback for
-anything unexpected.
-
-**Debug** adds the detail: the settings in use, including each endpoint's region, with access key
-IDs shortened to their first and last four characters (or `***` if shorter than 20), a sample of
-the source's bucket names, each listing's object count, page count and sizes, or how far a failed
-listing got, every `New file:` and `Changed:` decision, the keys to delete, every key copied or
-deleted, progress every 50 copies, per-bucket timings, and with `--verify`, every differing key
-past the first five.
-
-## The summary
+Debug adds the settings in use, with access key IDs shortened to their first and last four
+characters (or `***` if they're shorter than 20), every listing, every copy and deletion decision,
+every key copied or deleted, and progress every 50 copies. This is one bucket at debug level: one
+object changed size, one changed its content at the same size, one is new, and one exists only at
+the destination.
 
 ```text title="Output"
-======================================================================
-FINAL SUMMARY
-======================================================================
-Started:  2026-11-05 08:10:53
-Finished: 2026-11-05 08:10:53
-Duration: 0.0s (0s)
-
-Buckets:
-  - Processed: 2
-  - Created:   1
-
-Objects:
-  - Copied:    5
-  - Deleted:   0
-
-Data transferred: 843.0KB
-Average throughput: 36.6MB/s
-
-✓ Status: COMPLETED SUCCESSFULLY
-======================================================================
+2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=148.8KiB
+2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=4 pages=1 size=101.0KiB
+2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=config/settings.json reason=size source_bytes=2382 destination_bytes=2152
+2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-02.csv reason=etag source=e66daf0b96671e95baf84b8a0f32714d destination=4497267c46814fe5220acc0e61391ff8
+2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-03.csv reason=new size=48.7KiB
+2026-12-21T20:06:55Z DEBUG delete     To delete | bucket=app-data key=exports/old-report.csv
+2026-12-21T20:06:55Z DEBUG bucket     Bucket compared | bucket=app-data objects=4 destination_objects=4 copies=3 deletes=1 size=100.8KiB
+2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-02.csv size=49.8KiB
+2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-03.csv size=48.7KiB
+2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=config/settings.json size=2.3KiB
+2026-12-21T20:06:55Z DEBUG delete     Deleted | bucket=app-data key=exports/old-report.csv
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=1 size=100.8KiB duration=0s
 ```
 
-`Processed` counts buckets that got as far as the comparison, whatever happened to their copies.
-A `Skipped` line appears when a bucket couldn't be checked, created or listed,
-`⚠ N of them not verified against the source` under `Copied` when some copies couldn't be,
-`Average throughput` only when something was copied, and with any errors the status line becomes
-`⚠ Errors encountered: N` followed by `Status: COMPLETED WITH ERRORS`. A run stopped by Ctrl+C,
-`SIGTERM` or a fatal error prints no summary.
+A size difference gives both sizes in bytes, since two sizes a few bytes apart look the same in KiB.
 
-`--verify` and `--verify-metadata` print a `VERIFY SUMMARY` instead, with the run's duration and the
-one-line verdict that [Verification](/s3mirror/how-it-works/verification/#checking-a-mirror)
-describes.
+## JSON
 
-Sizes are in powers of 1024 with `B`, `KB`, `MB`, `GB` and `TB` labels. Durations under a minute
-are in seconds, under an hour in minutes to one decimal place (`12.5m`), and beyond that in hours
-and minutes (`2h 5m`).
+`--log-format json`, or `S3MIRROR_LOG_FORMAT=json` in the environment, writes the same lines as one
+JSON object each, for a log collector. The keys are always `time`, `level`, `component` and `msg`
+first, then the fields, with numbers kept as numbers. The start-up block is one object holding every
+setting, and a traceback is in a `traceback` key.
+
+```text title="Output"
+{"time":"2026-12-21T20:06:55Z","level":"INFO","component":"sync","msg":"s3mirror 1.4.0 mirror started","build":"1.4.0","source":"http://127.0.0.1:9000","destination":"http://127.0.0.1:9001","buckets":"all on the source","workers":20,"delete_limit":"deletes off","compare":"etag","verify":"checksums"}
+{"time":"2026-12-21T20:06:55Z","level":"INFO","component":"bucket","msg":"Bucket finished","result":"success","bucket":"app-data","objects":4,"copied":3,"deleted":0,"size":"100.8KiB","duration":"0s"}
+```
+
+An `S3MIRROR_LOG_FORMAT` that s3mirror doesn't know is warned about once, and the run logs in the
+console format.
+
+## The journal
+
+When s3mirror's output goes straight to systemd's journal, as it does from a systemd service or
+under `systemd-cat`, each line starts with its priority instead of the time, which the journal
+keeps itself. The journal stores that as the line's priority, so you can pick out the warnings and
+errors:
+
+```bash
+journalctl -u s3mirror.service -p warning
+```
+
+s3mirror finds the journal through `JOURNAL_STREAM`, which systemd sets for a service, and
+`systemd-cat` for the command it runs from systemd 254 on. In a container nothing sets it, so
+`docker logs` shows the console format, time included.
+
+## The log file
+
+With `--log-file`, every line, debug included, is appended to the file in the same format as the
+console, or as JSON with `--log-format json`. s3mirror never truncates or rotates the file. It's
+opened when the run starts and closed when it ends, so any log rotation tool can rotate it between
+runs.
+
+## The classic output
+
+`--log-format classic` prints what s3mirror printed before 1.4.0, when it was the default: a banner,
+a section for each bucket with `✓`, `⚠` and `✗` marks, and a summary at the end, all on standard
+output. With it, `--debug` puts the level before each line, the log file has its own timestamped
+lines, and config errors go to standard error before the run starts. Use it if you read runs at a
+terminal and prefer that layout; anything that reads the output should use the default or JSON.

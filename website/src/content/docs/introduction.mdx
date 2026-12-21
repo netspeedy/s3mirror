@@ -42,8 +42,8 @@ scheduler whether the run counted any errors.
 5. If deletion is on, it then deletes every object in the destination bucket whose key the source
    doesn't have.
 
-6. It prints a summary of buckets, objects and bytes, and exits 0 if it counted no errors or 1 if
-   it did.
+6. It logs a line for each bucket and one for the whole run, with the objects copied and deleted
+   and the bytes copied, and exits 0 if it counted no errors or 1 if it did.
 
 </Steps>
 

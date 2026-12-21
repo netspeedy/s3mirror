@@ -1,7 +1,6 @@
 """Part sizes for multipart uploads, which S3 caps at 10,000 parts."""
 
 import hashlib
-import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -64,7 +63,7 @@ def test_copy_object_uploads_a_large_object_in_larger_parts(
     merged["source"].update(config["source"])
     merged["destination"].update(config["destination"])
     merged["sync"]["verify_checksums"] = False
-    mirror = s3mirror.S3Mirror(merged, logging.getLogger("test"))
+    mirror = s3mirror.S3Mirror(merged)
     uploads = []
     upload = mirror.dest_client.upload_fileobj
     head = mirror.source_client.head_object
@@ -172,7 +171,7 @@ def test_only_a_few_calls_per_worker_wait_in_the_pool():
     """
     merged = deepcopy(s3mirror.DEFAULT_CONFIG)
     merged["performance"]["max_workers"] = 2
-    mirror = s3mirror.S3Mirror(merged, logging.getLogger("test"))
+    mirror = s3mirror.S3Mirror(merged)
     lock = threading.Lock()
     waiting = {"now": 0, "most": 0}
 

@@ -15,9 +15,9 @@ s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log
 ```
 
 With `--log-file` and without `--debug`, the console only gets error lines, and the file gets
-everything at debug level with timestamps, including each key copied and deleted. The file is
-opened in append mode and each run starts with a `NEW SESSION` header, so one file can hold many
-runs. The directory has to exist and be writable: if it isn't, s3mirror stops with a Python
+everything at debug level, including each key copied and deleted, in the same format as the
+console. The file is opened in append mode and each run starts with its start-up block, so one file
+can hold many runs. The directory has to exist and be writable: if it isn't, s3mirror stops with a Python
 traceback and exit code 1 before connecting to anything.
 
 `--quiet` gives the same errors-only console without a log file. Adding `--quiet` to the command
@@ -75,9 +75,10 @@ sudo systemctl enable --now s3mirror.timer
 ```
 
 Create the `s3mirror` user and give it the log directory, and make `/etc/s3mirror.yaml` readable
-only by that user. If you'd rather keep logs in the journal, drop `--log-file`: the normal console
-output goes to standard output, which the journal records, though it only reports how many objects
-were deleted, not which. With `--debug` instead, the journal gets every key.
+only by that user. If you'd rather keep logs in the journal, drop `--log-file`. The journal records
+the console output, warnings and errors at their own priority, so `journalctl -u s3mirror.service
+-p warning` shows only those, though at the normal level it only reports how many objects each
+bucket deleted, not which. With `--debug` instead, the journal gets every key.
 
 A failed run leaves the service in the `failed` state, which `systemctl --failed` and most
 monitoring will pick up. Add `OnFailure=` to the `[Unit]` section to run a notification unit as
@@ -108,10 +109,10 @@ rotated between runs without any signal or `copytruncate`:
 - **A non-zero exit code.** 1 means at least one object failed to copy or delete, a destination
   bucket couldn't be created or listed, an endpoint couldn't be reached, or the config couldn't be
   read. [Exit codes](/s3mirror/reference/exit-codes/) has the full list.
-- **`No buckets found to sync`.** The source listed no buckets, or they were all excluded. The run
+- **`No buckets to mirror`.** The source listed no buckets, or they were all excluded. The run
   exits 0.
 - **Runs that take much longer than usual.** s3mirror has no overall time limit, so a very slow
   endpoint holds the run, and with a lock, the runs after it.
 
-A clean run ends its log with `✓ Status: COMPLETED SUCCESSFULLY`, and one with counted errors with
-`⚠ Errors encountered: N` and `Status: COMPLETED WITH ERRORS`.
+Every run ends its log with a `Run finished` line: `result=success` for a clean run, and
+`result=failed` with how many buckets `failed` when it counted errors.

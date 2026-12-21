@@ -86,55 +86,21 @@ This run was against two local test endpoints. The destination already had
 stray `exports/old-report.csv`:
 
 ```text
-======================================================================
-S3 BUCKET MIRROR
-Session started: 2026-11-04 02:39:49
-======================================================================
-✓ Source connected successfully (2 buckets)
-✓ Destination connected successfully (1 buckets)
-
-Starting synchronization of 2 bucket(s)
-Performance: 20 workers, 8.0MB multipart threshold
-
-======================================================================
-[1/2]: app-data
-======================================================================
-  Source: 4 objects
-  Destination: 3 objects
-  Actions: 3 to copy (100.8KB), 0 to delete
-  ✓ Copied 3 objects in 0.0s (9.9MB/s)
-  ✓ Bucket completed in 0.0s
-
-======================================================================
-[2/2]: media-assets
-======================================================================
-  ✓ Created bucket: media-assets
-  Source: 2 objects
-  Destination: 0 objects
-  Actions: 2 to copy (742.2KB), 0 to delete
-  ✓ Copied 2 objects in 0.0s (112.1MB/s)
-  ✓ Bucket completed in 0.0s
-
-======================================================================
-FINAL SUMMARY
-======================================================================
-Started:  2026-11-04 02:39:49
-Finished: 2026-11-04 02:39:49
-Duration: 0.1s (0s)
-
-Buckets:
-  - Processed: 2
-  - Created:   1
-
-Objects:
-  - Copied:    5
-  - Deleted:   0
-
-Data transferred: 843.0KB
-Average throughput: 14.7MB/s
-
-✓ Status: COMPLETED SUCCESSFULLY
-======================================================================
+2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
+2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
+2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
+2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
+2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
+2026-12-21T20:06:55Z INFO  sync         Workers:      20
+2026-12-21T20:06:55Z INFO  sync         Delete limit: deletes off
+2026-12-21T20:06:55Z INFO  sync         Compare:      etag
+2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+2026-12-21T20:06:55Z INFO  sync       Source connected | buckets=2
+2026-12-21T20:06:55Z INFO  sync       Destination connected | buckets=1
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
+2026-12-21T20:06:55Z INFO  bucket     Bucket created | bucket=media-assets region=us-east-1
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=media-assets objects=2 copied=2 deleted=0 size=742.4KiB duration=0s
+2026-12-21T20:06:55Z INFO  sync       Run finished | result=success buckets=2 failed=0 copied=5 deleted=0 size=843.2KiB duration=0s
 ```
 
 The two new exports and the changed `settings.json` were copied, the matching
@@ -151,7 +117,7 @@ Before a real first run:
 2. Give it its own destination credential that can list, create buckets and upload, plus delete if you'll allow deletion.
 3. Run with `--no-delete` and `--debug` once, and check the bucket list, object counts and actions.
 4. Only then let it delete, and for scheduled runs use `--log-file` and alert on a non-zero exit code.
-5. After a run that matters, run `--verify` and check the verdict is `MATCH`.
+5. After a run that matters, run `--verify` and check it finishes with `result=success`.
 
 ## How it decides
 
@@ -300,6 +266,7 @@ Flags override the config for a single run.
 | `-q`, `--quiet` | Errors only on the console. |
 | `-d`, `--debug` | Verbose output, including every transfer decision. |
 | `-l`, `--log-file FILE` | Write a full debug log to a file. The console shows only errors unless `--debug` is also set. |
+| `--log-format FORMAT` | `console` (the default), `json`, or `classic` for the banner-style output from before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it too. |
 | `--show-config` | Print the effective configuration with the keys redacted, then exit. |
 | `--version` | Print the version and exit. |
 
@@ -311,22 +278,27 @@ For cron or a systemd timer, log to a file and keep the console quiet:
 s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror.log --quiet
 ```
 
-s3mirror appends to the log file and starts each run with a session header, so you
+s3mirror appends to the log file and starts each run with its start-up block, so you
 can tail it or rotate it with the usual tools. It exits `0` when the run finishes
 without errors and `1` when anything went wrong, including a bad config or an
 endpoint it can't reach. A bad flag or flag value exits `2` before anything runs.
 Ctrl+C exits `130`, and `SIGTERM` (from `kill`, `systemctl stop` or `docker stop`)
 exits `143`. Either way, transfers already running finish and the rest are dropped.
-Alert on any non-zero exit code. The final summary reports buckets processed and
-created, objects copied and deleted, data transferred, average throughput and the
-error count.
+Alert on any non-zero exit code. Each run ends with a `Run finished` line whose
+`result` matches it, with how many buckets there were and how many failed, the
+objects copied and deleted, and the bytes copied.
 
 | Mode | Console | Log file | Typical use |
 |------|---------|----------|-------------|
-| Normal | Progress and summary | None | Interactive runs |
-| `--debug` | Every decision, with levels | None | Troubleshooting |
+| Normal | A line per bucket and the run's result | None | Interactive runs |
+| `--debug` | Every decision | None | Troubleshooting |
 | `--quiet` | Errors only | None | Minimal cron output |
-| `--log-file` | Errors only, unless `--debug` is set | Full debug log with timestamps | Production automation |
+| `--log-file` | Errors only, unless `--debug` is set | Full debug log | Production automation |
+
+Every line starts with the time in UTC, the level and the component, and warnings
+and errors go to standard error. With `--log-format json` each line is a JSON
+object instead. Under systemd each line carries its journal priority, so
+`journalctl -p warning` picks out the problems.
 
 ## Container image
 
@@ -384,9 +356,9 @@ them. Delete or rename the destination copy to force a copy. If the same object 
 copied on every run with a warning that it isn't verified, its source was uploaded
 in parts s3mirror can't reproduce; the docs' Troubleshooting page covers it. If
 cron output is too noisy, use `--quiet` with `--log-file`. With
-`verify_ssl: false`, s3mirror logs one `⚠ TLS certificate verification is off`
-line for that endpoint in place of `urllib3`'s per-request warnings, but the TLS
-risk is still there.
+`verify_ssl: false`, s3mirror logs one `TLS verification off` warning for that
+endpoint in place of `urllib3`'s per-request warnings, but the TLS risk is still
+there.
 
 ## Development
 
