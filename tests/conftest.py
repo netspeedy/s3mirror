@@ -10,7 +10,9 @@ Nothing here talks to a real S3 service.
 
 import ipaddress
 import json
+import logging
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -218,11 +220,15 @@ class Endpoint:
 
 @pytest.fixture(autouse=True)
 def isolated_run(monkeypatch):
-    """Keep the caller's S3MIRROR_* variables out of every run, and retry at once."""
+    """Keep the caller's S3MIRROR_* variables out of every run and retry at once, then
+    drop the log handlers a run leaves, which write to that test's captured output."""
     for name in list(os.environ):
-        if name.startswith("S3MIRROR_"):
+        if name.startswith("S3MIRROR_") or name == "JOURNAL_STREAM":
             monkeypatch.delenv(name)
     monkeypatch.setattr(s3mirror, "RETRY_DELAY", 0)
+    yield
+    for name in ("s3mirror", "s3mirror.classic", "py.warnings", *s3mirror.S3_LIBRARIES):
+        logging.getLogger(name).handlers.clear()
 
 
 @pytest.fixture(scope="session", name="endpoints")
@@ -289,9 +295,10 @@ def config_fixture(source, destination):
     }
 
 
-@pytest.fixture(name="run")
-def run_fixture(tmp_path, monkeypatch, capsys):
-    """Run s3mirror's main() with a config and flags, returning (exit code, output)."""
+@pytest.fixture(name="run_streams")
+def run_streams_fixture(tmp_path, monkeypatch, capsys):
+    """Run s3mirror's main() with a config and flags, returning its exit code, standard
+    output and standard error."""
 
     def run(config: dict, *flags: str):
         path = tmp_path / "config.json"
@@ -301,9 +308,52 @@ def run_fixture(tmp_path, monkeypatch, capsys):
         with pytest.raises(SystemExit) as exited:
             s3mirror.main()
         captured = capsys.readouterr()
-        return exited.value.code, captured.out + captured.err
+        return exited.value.code, captured.out, captured.err
 
     return run
+
+
+@pytest.fixture(name="run")
+def run_fixture(run_streams):
+    """Run s3mirror's main() with a config and flags, returning (exit code, output)."""
+
+    def run(config: dict, *flags: str):
+        code, out, err = run_streams(config, *flags)
+        return code, out + err
+
+    return run
+
+
+CONSOLE_LINE = re.compile(
+    r"^\S+Z (?P<level>DEBUG|INFO|WARN|ERROR) +(?P<component>\S+) +(?P<text>.*)$"
+)
+FIELD = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S*)')
+
+
+def logged(output: str, what: str, **fields: str) -> list:
+    """The console lines whose event is `what` and whose fields include these values,
+    each as a dict of its level, component and fields."""
+    found = []
+    for line in output.splitlines():
+        match = CONSOLE_LINE.match(line)
+        if not match:
+            continue
+        message, _, pairs = match["text"].partition(" | ")
+        if message != what:
+            continue
+        record = {"level": match["level"], "component": match["component"]}
+        for key, value in FIELD.findall(pairs):
+            if value.startswith('"'):
+                value = re.sub(r"\\(.)", r"\1", value[1:-1])
+            record[key] = value
+        if all(record.get(key) == value for key, value in fields.items()):
+            found.append(record)
+    return found
+
+
+def run_started(output: str) -> bool:
+    """Whether the run got as far as its start-up block."""
+    return bool(re.search(r" s3mirror \S+ (mirror|verify) started$", output, re.M))
 
 
 def _error(code: str, status: int):

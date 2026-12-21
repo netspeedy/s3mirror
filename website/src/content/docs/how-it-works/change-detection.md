@@ -8,21 +8,20 @@ key, its size in bytes and its ETag. Then, for each source object:
 
 | At the destination | What happens |
 | --- | --- |
-| No object with that key | Copied, logged at debug level as `New file:` |
-| An object with that key and a different size | Copied over it, logged as `Changed:` with both sizes |
-| The same key and size, but a different ETag | Copied over it, logged as `Changed:` with both ETags |
+| No object with that key | Copied, logged at debug level as `To copy` with `reason=new` |
+| An object with that key and a different size | Copied over it, logged as `To copy` with `reason=size` and both sizes |
+| The same key and size, but a different ETag | Copied over it, logged as `To copy` with `reason=etag` and both ETags |
 | The same key, size and ETag | Skipped, with no log line |
 
 With `--debug` you can see each decision as the run makes it:
 
 ```text title="Output, part of a --debug run"
-[INFO]   Source: 4 objects
-[INFO]   Destination: 3 objects
-[DEBUG]   Calculating differences...
-[DEBUG]     Changed: config/settings.json (src:2.3KB != dst:2.1KB)
-[DEBUG]     Changed: dists/stable/InRelease (ETag src:9ae4c16917a993b377bf0c1fbe40d3e3 != dst:fce8ed52ad0bc010cd9a8dd97f615e98)
-[DEBUG]     New file: exports/2026-11-02.csv (49.8KB)
-[INFO]   Actions: 3 to copy (52.1KB), 0 to delete
+2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=100.1KiB
+2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=3 pages=1 size=50.1KiB
+2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=config/settings.json reason=size source_bytes=2382 destination_bytes=2152
+2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=dists/stable/InRelease reason=etag source=7ed3ca633f61b05d23c5b5c37537c2a4 destination=a0d874a2e680a2b566cb7f01c5dc3d09
+2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-02.csv reason=new size=49.8KiB
+2026-12-21T20:10:55Z DEBUG bucket     Bucket compared | bucket=app-data objects=4 destination_objects=3 copies=3 deletes=0 size=52.1KiB
 ```
 
 The fourth source object, `exports/2026-11-01.csv`, matched on both, so it isn't mentioned at all.

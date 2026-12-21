@@ -44,12 +44,11 @@ sync:
 
 Every value is checked when the file is loaded. A section or key s3mirror doesn't know, a section
 that isn't a mapping, or a value of the wrong type stops it before it connects, with exit code 1
-and every problem listed on standard error:
+and an error line on standard error for each problem:
 
 ```text title="Output"
-Error: Invalid config in config.yaml:
-  sync.delete_extranous isn't a config key; did you mean sync.delete_extraneous?
-  performance.max_workers must be a whole number of at least 1, not '20'
+2026-12-21T20:11:20Z ERROR sync       Config unusable | file=config.yaml error="sync.delete_extranous isn't a config key; did you mean sync.delete_extraneous?"
+2026-12-21T20:11:20Z ERROR sync       Config unusable | file=config.yaml error="performance.max_workers must be a whole number of at least 1, not '20'"
 ```
 
 The notes below say what each key accepts.

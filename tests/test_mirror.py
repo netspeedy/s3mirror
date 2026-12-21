@@ -6,6 +6,8 @@
 import pytest
 from botocore.exceptions import ReadTimeoutError
 
+from tests.conftest import logged
+
 IN_SYNC = {f"exports/2026-11-0{n}.csv": f"export {n}".encode() for n in range(1, 6)}
 
 
@@ -23,7 +25,6 @@ def test_a_run_copies_new_and_changed_objects_and_deletes_the_rest(
     assert destination.buckets() == ["app-data", "media-assets"]
     assert destination.objects("app-data") == source.objects("app-data")
     assert destination.objects("media-assets") == {"logo.svg": b"<svg/>"}
-    assert "✓ Status: COMPLETED SUCCESSFULLY" in output
 
 
 @pytest.mark.parametrize("after", [0, 1], ids=["first-page", "second-page"])
@@ -47,9 +48,8 @@ def test_a_failed_listing_skips_the_bucket_and_deletes_nothing(
 
     assert code == 1, output
     assert destination.objects("app-data") == before
-    assert "Failed to list objects in app-data" in output
-    assert "Skipping bucket due to listing failure" in output
-    assert "Status: COMPLETED WITH ERRORS" in output
+    assert logged(output, "Listing failed", bucket="app-data", side=side.lower())
+    assert logged(output, "Bucket finished", bucket="app-data", result="failed")
     # The other bucket is still mirrored.
     assert destination.objects("media-assets") == {"logo.svg": b"<svg/>"}
 
@@ -75,7 +75,7 @@ def test_a_listing_that_times_out_skips_only_that_bucket(
 
     assert code == 1, output
     assert destination.objects("app-data") == before
-    assert "Skipping bucket due to listing failure" in output
+    assert logged(output, "Bucket finished", bucket="app-data", result="failed")
     assert destination.objects("media-assets") == {"logo.svg": b"<svg/>"}
 
 
@@ -89,9 +89,8 @@ def test_a_failed_bucket_listing_fails_the_run(
     code, output = run(config)
 
     assert code == 1, output
-    assert "Failed to list source buckets" in output
-    assert "No buckets found to sync" not in output
-    assert "Status: COMPLETED WITH ERRORS" in output
+    assert logged(output, "Listing buckets failed", side="source")
+    assert not logged(output, "No buckets to mirror")
     assert not destination.buckets()
 
 
@@ -107,11 +106,10 @@ def test_a_forbidden_head_bucket_skips_the_bucket_without_creating_it(
     code, output = run(config)
 
     assert code == 1, output
-    assert "Failed to check bucket on destination" in output
-    assert "Skipping bucket due to HeadBucket failure" in output
-    assert "Unexpected" not in output
+    assert logged(output, "Bucket check failed", bucket="app-data", status_code="403")
+    assert logged(output, "Bucket finished", bucket="app-data", result="failed")
+    assert not logged(output, "Bucket create failed")
     assert destination.buckets() == ["media-assets"]
-    assert "Status: COMPLETED WITH ERRORS" in output
 
 
 def test_a_missing_bucket_reported_as_no_such_bucket_is_created(
@@ -124,7 +122,7 @@ def test_a_missing_bucket_reported_as_no_such_bucket_is_created(
     code, output = run(config)
 
     assert code == 0, output
-    assert "✓ Created bucket: app-data" in output
+    assert logged(output, "Bucket created", bucket="app-data")
     assert destination.objects("app-data") == IN_SYNC
 
 
@@ -138,7 +136,7 @@ def test_a_bucket_is_created_in_the_destination_region(
     code, output = run(config)
 
     assert code == 0, output
-    assert "✓ Created bucket: app-data" in output
+    assert logged(output, "Bucket created", bucket="app-data", region="eu-west-2")
     location = destination.client.get_bucket_location(Bucket="app-data")
     assert location["LocationConstraint"] == "eu-west-2"
     assert destination.objects("app-data") == IN_SYNC
@@ -155,7 +153,9 @@ def test_deletes_over_the_limit_are_held_back_and_fail_the_run(
     code, output = run(config)
 
     assert code == 1, output
-    assert "Not deleting 3 of the 4 objects at the destination" in output
+    held = logged(output, "Deletes held back", bucket="backups", limit="50%")
+    assert held and held[0]["deletes"] == "3" and held[0]["objects"] == "4"
+    assert held[0]["level"] == "ERROR"
     assert sorted(destination.objects("backups")) == [f"day{n}.tar" for n in range(5)]
 
 

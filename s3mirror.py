@@ -14,6 +14,7 @@ Features:
 
 import argparse
 import base64
+import dataclasses
 import difflib
 import hashlib
 import io
@@ -41,6 +42,190 @@ from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
 __version__ = "1.3.1"
+
+log = logging.getLogger("s3mirror")
+# Each part of a run logs under its own component.
+bucket_log = log.getChild("bucket")
+copy_log = log.getChild("copy")
+delete_log = log.getChild("delete")
+verify_log = log.getChild("verify")
+# The output from before the shared log format, which --log-format classic keeps.
+classic = log.getChild("classic")
+
+S3_LIBRARIES = frozenset({"botocore", "boto3", "urllib3", "s3transfer"})
+LOG_LEVELS = {"WARNING": "WARN", "CRITICAL": "ERROR"}
+LOG_FORMATS = ("console", "json")
+# sd-daemon(3)'s prefixes, which tell the journal each line's priority.
+PRIORITIES = {"DEBUG": 7, "INFO": 6, "WARN": 4, "ERROR": 3}
+
+
+class LogFormat(logging.Formatter):
+    """A record as console lines, with the time, level and component on every line, its
+    traceback and an event's body included, or as one JSON object. On systemd's journal,
+    which keeps its own time, each line starts with the record's priority in place of the
+    time."""
+
+    component = "sync"
+
+    def __init__(self, json_lines: bool = False, journal: bool = False):
+        super().__init__()
+        self.json_lines, self.journal = json_lines, journal
+
+    def format(self, record: logging.LogRecord) -> str:
+        level = LOG_LEVELS.get(record.levelname, record.levelname)
+        if record.name.startswith(f"{log.name}."):
+            component = record.name.rpartition(".")[2]
+        elif record.name.partition(".")[0] in S3_LIBRARIES:
+            component = "s3"
+        else:
+            component = self.component
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.created))
+        if self.json_lines:
+            lines, prefix = [self.json_line(record, when, level, component)], ""
+        else:
+            text = (
+                render(record.msg)
+                if isinstance(record.msg, Event)
+                else record.getMessage()
+            )
+            if record.exc_info:
+                text += "\n" + self.formatException(record.exc_info)
+            if record.stack_info:
+                text += "\n" + self.formatStack(record.stack_info)
+            lines = text.splitlines() or [""]
+            prefix = (
+                f"{level:<5} {component:<10} "
+                if self.journal
+                else f"{when} {level:<5} {component:<10} "
+            )
+        if self.journal:
+            prefix = f"<{PRIORITIES.get(level, 6)}>{prefix}"
+        return "\n".join(f"{prefix}{line}".rstrip() for line in lines)
+
+    def json_line(
+        self, record: logging.LogRecord, when: str, level: str, component: str
+    ) -> str:
+        """The record as one JSON object, its event's fields after the message."""
+        message = record.msg if isinstance(record.msg, Event) else None
+        line = {
+            "time": when,
+            "level": level,
+            "component": component,
+            "msg": message.what if message else record.getMessage(),
+        }
+        if message:
+            line |= {
+                key: json_value(value)
+                for key, value in message.fields.items()
+                if value is not None
+            }
+            line |= {"body": message.body} if message.body else {}
+        if record.exc_info:
+            line["traceback"] = self.formatException(record.exc_info)
+        if record.stack_info:
+            line["stack"] = self.formatStack(record.stack_info)
+        return json.dumps(line, ensure_ascii=False, separators=(",", ":"))
+
+
+def json_value(value):
+    """A field as JSON keeps it: numbers and booleans as they are, anything else as text."""
+    return value if isinstance(value, (str, int, float, bool)) else str(value)
+
+
+def on_journal(stream) -> bool:
+    """Whether the stream is systemd's journal: JOURNAL_STREAM names its device and inode."""
+    if not (expected := os.environ.get("JOURNAL_STREAM")):
+        return False
+    try:
+        info = os.fstat(stream.fileno())
+    except (OSError, ValueError):
+        return False
+    return expected == f"{info.st_dev}:{info.st_ino}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Event:
+    """What a log line says, as data: what happened, its fields and any lines that
+    follow. render() decides how it reads, for the console and for any other handler."""
+
+    what: str
+    fields: dict = dataclasses.field(default_factory=dict)
+    body: str = ""
+    block: bool = False
+
+    def __str__(self) -> str:
+        return render(self)
+
+
+def event(what: str, body: str = "", **fields) -> Event:
+    """A log line's event and its fields. A field that's None is left out."""
+    return Event(what, fields, body)
+
+
+def startup(headline: str, **settings) -> Event:
+    """A run's first lines: what started, then its settings."""
+    return Event(headline, settings, block=True)
+
+
+FIELD_QUOTED = re.compile(r'[\s"=]')
+BREAKS = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]+")
+
+
+def render(line: Event) -> str:
+    """An event as one line, its fields as logfmt after a pipe, or a start-up block with
+    its settings below it as labels and values in one column; then the lines that follow
+    it, indented."""
+    fields = {key: value for key, value in line.fields.items() if value is not None}
+    if line.block:
+        labels = {key: f"{key.replace('_', ' ').capitalize()}:" for key in fields}
+        width = max(map(len, labels.values()), default=0) + 1
+        lines = [
+            line.what,
+            *(f"  {labels[key]:<{width}}{value}" for key, value in fields.items()),
+        ]
+    else:
+        pairs = " ".join(f"{key}={field_value(value)}" for key, value in fields.items())
+        lines = [f"{line.what} | {pairs}" if pairs else line.what]
+    return "\n".join([*lines, *(f"  {text}" for text in line.body.splitlines())])
+
+
+def field_value(value) -> str:
+    """A field's value as logfmt gives it, quoted when it holds a space, quote or =."""
+    text = (
+        str(value).lower()
+        if isinstance(value, bool)
+        else BREAKS.sub(" ", str(value)).strip()
+    )
+    if text and not FIELD_QUOTED.search(text):
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def log_span(seconds: float) -> str:
+    """A duration as a log line gives it: 42s, 5m29s, 4h or 3h12m."""
+    hours, rest = divmod(max(int(seconds), 0), 3600)
+    minutes, whole = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m{whole}s" if whole else f"{minutes}m"
+    return f"{whole}s"
+
+
+def log_size(count: int) -> str:
+    """A size in bytes as a log line gives it: 512B, 8.0MiB or 25.9GiB."""
+    value = float(count)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
+        value /= 1024
+    return f"{value:.1f}TiB"
+
+
+def log_finished(what: str, started: float, fields: dict) -> None:
+    """How a run ended. It's INFO whatever the result: a failure has said why at ERROR."""
+    log.info(event(what, **fields, duration=log_span(time.monotonic() - started)))
+
 
 # ==========================================
 # DEFAULT CONFIGURATION
@@ -337,9 +522,8 @@ def _stop_on_signal(signum, _frame):
 
 
 def _stop_now(signum, _frame):
-    logging.getLogger("s3mirror").warning(
-        "Stopping now, without waiting for the transfers in progress"
-    )
+    classic.warning("Stopping now, without waiting for the transfers in progress")
+    log.warning(event("Stopping now", signal=signal.Signals(signum).name))
     logging.shutdown()
     os._exit(128 + signum)  # pylint: disable=protected-access
 
@@ -370,12 +554,57 @@ class ColoredFormatter(logging.Formatter):
             record.levelname = original_levelname
 
 
+def status_code(err: Exception) -> Optional[int]:
+    """The HTTP status an S3 error came with, or None when nothing answered."""
+    if isinstance(err, botocore.exceptions.ClientError):
+        return err.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return None
+
+
+def connection_failed(side: str, err: Exception) -> Event:
+    """The connection check's failure on one side."""
+    return event(
+        "Connection failed", side=side, status_code=status_code(err), error=err
+    )
+
+
+def bucket_check_failed(bucket: str, side: str, err: Exception) -> Event:
+    """A HeadBucket that answered neither yes nor a clean no."""
+    return event(
+        "Bucket check failed",
+        bucket=bucket,
+        side=side,
+        status_code=status_code(err),
+        error=err,
+    )
+
+
+def object_differs(bucket: str, key: str, kind: str, seen: dict) -> Event:
+    """One object that differs between the two sides. Sizes are exact, in bytes, since
+    two sizes a few bytes apart look the same in GiB."""
+    fields = dict(seen)
+    if kind == "size":
+        fields = {
+            "source_bytes": seen["source"],
+            "destination_bytes": seen["destination"],
+        }
+    elif kind == "metadata":
+        fields = {"headers": ",".join(seen["headers"])}
+    return event("Object differs", bucket=bucket, key=key, difference=kind, **fields)
+
+
+def bucket_create_failed(bucket: str, err: Exception) -> Event:
+    """A CreateBucket on the destination that failed."""
+    return event(
+        "Bucket create failed", bucket=bucket, status_code=status_code(err), error=err
+    )
+
+
 class S3Mirror:  # pylint: disable=too-many-instance-attributes
     """High-performance S3 bucket mirroring engine."""
 
-    def __init__(self, config: dict, logger: logging.Logger):
+    def __init__(self, config: dict):
         self.config = config
-        self.logger = logger
 
         perf = config["performance"]
         self.max_workers = perf["max_workers"]
@@ -393,39 +622,52 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self.compare = sync["compare"]
         self.verify_checksums = sync["verify_checksums"]
 
-        self.logger.debug("=" * 70)
-        self.logger.debug("INITIALIZATION")
-        self.logger.debug("=" * 70)
-        self.logger.debug("Source endpoint: %s", config["source"]["endpoint_url"])
-        self.logger.debug("Source region: %s", config["source"]["region_name"])
-        self.logger.debug(
+        classic.debug("=" * 70)
+        classic.debug("INITIALIZATION")
+        classic.debug("=" * 70)
+        classic.debug("Source endpoint: %s", config["source"]["endpoint_url"])
+        classic.debug("Source region: %s", config["source"]["region_name"])
+        classic.debug(
             "Source access key: %s",
             redact_key_id(config["source"]["aws_access_key_id"]),
         )
-        self.logger.debug(
+        classic.debug(
             "Destination endpoint: %s",
             config["destination"]["endpoint_url"],
         )
-        self.logger.debug(
-            "Destination region: %s", config["destination"]["region_name"]
-        )
-        self.logger.debug(
+        classic.debug("Destination region: %s", config["destination"]["region_name"])
+        classic.debug(
             "Destination access key: %s",
             redact_key_id(config["destination"]["aws_access_key_id"]),
         )
-        self.logger.debug("Max workers: %d", self.max_workers)
-        self.logger.debug(
+        classic.debug("Max workers: %d", self.max_workers)
+        classic.debug(
             "Multipart threshold: %s", self._format_bytes(self.multipart_threshold)
         )
-        self.logger.debug(
+        classic.debug(
             "Multipart chunk size: %s", self._format_bytes(self.multipart_chunksize)
         )
-        self.logger.debug("Max concurrency: %d", self.max_concurrency)
-        self.logger.debug("Connection pool: %d", self.max_pool_connections)
-        self.logger.debug("Delete extraneous: %s", self.delete_extraneous)
-        self.logger.debug("Compare: %s", self.compare)
-        self.logger.debug("Verify checksums: %s", self.verify_checksums)
-        self.logger.debug("")
+        classic.debug("Max concurrency: %d", self.max_concurrency)
+        classic.debug("Connection pool: %d", self.max_pool_connections)
+        classic.debug("Delete extraneous: %s", self.delete_extraneous)
+        classic.debug("Compare: %s", self.compare)
+        classic.debug("Verify checksums: %s", self.verify_checksums)
+        classic.debug("")
+        log.debug(
+            event(
+                "Settings",
+                source_region=config["source"]["region_name"],
+                source_key=redact_key_id(config["source"]["aws_access_key_id"]),
+                destination_region=config["destination"]["region_name"],
+                destination_key=redact_key_id(
+                    config["destination"]["aws_access_key_id"]
+                ),
+                multipart_threshold=log_size(self.multipart_threshold),
+                multipart_chunksize=log_size(self.multipart_chunksize),
+                max_concurrency=self.max_concurrency,
+                max_pool_connections=self.max_pool_connections,
+            )
+        )
 
         self.source_client = self._create_client(config["source"], "SOURCE")
         self.dest_client = self._create_client(config["destination"], "DESTINATION")
@@ -451,6 +693,8 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             "etag": 0,
             "metadata": 0,
         }
+        self.buckets_selected = 0
+        self.buckets_failed = 0
 
     @property
     def named_buckets(self) -> List[str]:
@@ -478,10 +722,12 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             yield executor
         except BaseException as err:
             if isinstance(err, (StopRequested, KeyboardInterrupt)):
-                self.logger.warning(
+                classic.warning(
                     "  Stopping: dropping the queued work and waiting for the "
                     "transfers already running"
                 )
+                signum = getattr(err, "signum", signal.SIGINT)
+                log.warning(event("Stopping", signal=signal.Signals(signum).name))
             executor.shutdown(wait=True, cancel_futures=True)
             raise
         executor.shutdown(wait=True)
@@ -524,7 +770,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             response_checksum_validation="when_required",
         )
 
-        self.logger.debug("Creating %s client...", label)
+        classic.debug("Creating %s client...", label)
 
         return boto3.client(
             "s3",
@@ -538,71 +784,75 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def verify_connections(self) -> bool:
         """Test connectivity to both endpoints."""
-        self.logger.debug("=" * 70)
-        self.logger.debug("CONNECTION VERIFICATION")
-        self.logger.debug("=" * 70)
+        classic.debug("=" * 70)
+        classic.debug("CONNECTION VERIFICATION")
+        classic.debug("=" * 70)
 
         if self.include_buckets:
             return self._check_named_buckets()
 
         # Test source
-        self.logger.debug("Testing SOURCE: %s", self.config["source"]["endpoint_url"])
+        classic.debug("Testing SOURCE: %s", self.config["source"]["endpoint_url"])
         try:
             response = self.source_client.list_buckets()
             bucket_count = len(response["Buckets"])
-            self.logger.info(
-                "✓ Source connected successfully (%d buckets)", bucket_count
-            )
-            self.logger.debug(
+            classic.info("✓ Source connected successfully (%d buckets)", bucket_count)
+            log.info(event("Source connected", buckets=bucket_count))
+            classic.debug(
                 "  Response metadata: %s",
                 response["ResponseMetadata"]["HTTPStatusCode"],
             )
             if bucket_count > 0:
                 bucket_names = [b["Name"] for b in response["Buckets"][:5]]
-                self.logger.debug("  Sample buckets: %s", ", ".join(bucket_names))
+                classic.debug("  Sample buckets: %s", ", ".join(bucket_names))
                 if bucket_count > 5:
-                    self.logger.debug("  ... and %d more", bucket_count - 5)
+                    classic.debug("  ... and %d more", bucket_count - 5)
         except botocore.exceptions.ClientError as err:
-            self.logger.error("✗ Source connection FAILED")
-            self.logger.error("  Error code: %s", err.response["Error"]["Code"])
-            self.logger.error("  Error message: %s", err.response["Error"]["Message"])
-            self.logger.error(
+            classic.error("✗ Source connection FAILED")
+            classic.error("  Error code: %s", err.response["Error"]["Code"])
+            classic.error("  Error message: %s", err.response["Error"]["Message"])
+            classic.error(
                 "  HTTP status: %s",
                 err.response["ResponseMetadata"]["HTTPStatusCode"],
             )
+            log.error(connection_failed("source", err))
             return False
         except Exception as err:  # pylint: disable=broad-except
-            self.logger.error("✗ Source connection error: %s", err)
+            classic.error("✗ Source connection error: %s", err)
+            log.error(connection_failed("source", err))
             return False
 
         # Test destination
-        self.logger.debug(
+        classic.debug(
             "Testing DESTINATION: %s", self.config["destination"]["endpoint_url"]
         )
         try:
             response = self.dest_client.list_buckets()
             bucket_count = len(response["Buckets"])
-            self.logger.info(
+            classic.info(
                 "✓ Destination connected successfully (%d buckets)", bucket_count
             )
-            self.logger.debug(
+            log.info(event("Destination connected", buckets=bucket_count))
+            classic.debug(
                 "  Response metadata: %s",
                 response["ResponseMetadata"]["HTTPStatusCode"],
             )
         except botocore.exceptions.ClientError as err:
-            self.logger.error("✗ Destination connection FAILED")
-            self.logger.error("  Error code: %s", err.response["Error"]["Code"])
-            self.logger.error("  Error message: %s", err.response["Error"]["Message"])
-            self.logger.error(
+            classic.error("✗ Destination connection FAILED")
+            classic.error("  Error code: %s", err.response["Error"]["Code"])
+            classic.error("  Error message: %s", err.response["Error"]["Message"])
+            classic.error(
                 "  HTTP status: %s",
                 err.response["ResponseMetadata"]["HTTPStatusCode"],
             )
+            log.error(connection_failed("destination", err))
             return False
         except Exception as err:  # pylint: disable=broad-except
-            self.logger.error("✗ Destination connection error: %s", err)
+            classic.error("✗ Destination connection error: %s", err)
+            log.error(connection_failed("destination", err))
             return False
 
-        self.logger.debug("")
+        classic.debug("")
         return True
 
     def _check_named_buckets(self) -> bool:
@@ -616,35 +866,44 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         for bucket in self.named_buckets:
             exists, err = self._bucket_state(self.source_client, bucket)
             if exists is False:
-                self.logger.error("✗ Source bucket not found: %s", bucket)
+                classic.error("✗ Source bucket not found: %s", bucket)
+                log.error(event("Bucket not found", side="source", bucket=bucket))
             elif exists is None:
-                self.logger.error(
-                    "✗ Source bucket %s can't be checked: %s", bucket, err
-                )
+                classic.error("✗ Source bucket %s can't be checked: %s", bucket, err)
+                log.error(bucket_check_failed(bucket, "source", err))
             source_ok = source_ok and bool(exists)
         if source_ok:
-            self.logger.info(
+            classic.info(
                 "✓ Source connected successfully (%d named buckets found)",
                 len(self.named_buckets),
             )
+            log.info(event("Source connected", named=len(self.named_buckets)))
 
         dest_ok = True
         present = 0
         for bucket in self.named_buckets:
             exists, err = self._bucket_state(self.dest_client, bucket)
             if exists is None:
-                self.logger.error(
+                classic.error(
                     "✗ Destination bucket %s can't be checked: %s", bucket, err
                 )
+                log.error(bucket_check_failed(bucket, "destination", err))
                 dest_ok = False
             present += bool(exists)
         if dest_ok:
-            self.logger.info(
+            classic.info(
                 "✓ Destination connected successfully (%d of %d named buckets there)",
                 present,
                 len(self.named_buckets),
             )
-        self.logger.debug("")
+            log.info(
+                event(
+                    "Destination connected",
+                    named=len(self.named_buckets),
+                    present=present,
+                )
+            )
+        classic.debug("")
         return source_ok and dest_ok
 
     @staticmethod
@@ -683,7 +942,8 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 botocore.exceptions.BotoCoreError,
                 botocore.exceptions.ClientError,
             ) as err:
-                self.logger.error("Failed to list source buckets: %s", err)
+                classic.error("Failed to list source buckets: %s", err)
+                log.error(event("Listing buckets failed", side="source", error=err))
                 self.stats["errors"] += 1
                 return None
             all_buckets = [b["Name"] for b in response["Buckets"]]
@@ -693,12 +953,20 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if self.exclude_buckets:
             excluded = [b for b in all_buckets if b in self.exclude_buckets]
             if excluded:
-                self.logger.info(
+                classic.info(
                     "Excluding %d bucket(s): %s", len(excluded), ", ".join(excluded)
                 )
-                self.logger.debug("  Excluded buckets: %s", excluded)
+                classic.debug("  Excluded buckets: %s", excluded)
+                log.info(
+                    event(
+                        "Buckets excluded",
+                        count=len(excluded),
+                        names=",".join(excluded),
+                    )
+                )
 
-        self.logger.debug("Total buckets to sync: %d", len(buckets))
+        classic.debug("Total buckets to sync: %d", len(buckets))
+        self.buckets_selected = len(buckets)
         return buckets
 
     def bucket_exists(self, bucket_name: str) -> Optional[bool]:
@@ -710,7 +978,8 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         """
         exists, err = self._bucket_state(self.dest_client, bucket_name)
         if exists is None:
-            self.logger.error("  ✗ Failed to check bucket on destination: %s", err)
+            classic.error("  ✗ Failed to check bucket on destination: %s", err)
+            bucket_log.error(bucket_check_failed(bucket_name, "destination", err))
         return exists
 
     def create_bucket(self, bucket_name: str) -> bool:
@@ -723,21 +992,24 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if region and region not in {"us-east-1", "aws-global"}:
             params["CreateBucketConfiguration"] = {"LocationConstraint": region}
         try:
-            self.logger.debug(
+            classic.debug(
                 "  Creating bucket on destination in %s...",
                 region or "the default region",
             )
             self.dest_client.create_bucket(**params)
-            self.logger.info("  ✓ Created bucket: %s", bucket_name)
+            classic.info("  ✓ Created bucket: %s", bucket_name)
+            bucket_log.info(event("Bucket created", bucket=bucket_name, region=region))
             self.stats["buckets_created"] += 1
             return True
         except botocore.exceptions.ClientError as err:
-            self.logger.error("  ✗ Failed to create bucket: %s", err)
-            self.logger.debug("    Error details: %s", err.response)
+            classic.error("  ✗ Failed to create bucket: %s", err)
+            classic.debug("    Error details: %s", err.response)
+            bucket_log.error(bucket_create_failed(bucket_name, err))
             self.stats["errors"] += 1
             return False
         except botocore.exceptions.BotoCoreError as err:
-            self.logger.error("  ✗ Failed to create bucket: %s", err)
+            classic.error("  ✗ Failed to create bucket: %s", err)
+            bucket_log.error(bucket_create_failed(bucket_name, err))
             self.stats["errors"] += 1
             return False
 
@@ -751,7 +1023,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         """
         objects: Dict[str, Tuple[int, str]] = {}
         page_count = 0
-        self.logger.debug("  Listing %s objects...", label)
+        classic.debug("  Listing %s objects...", label)
         try:
             paginator = client.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=bucket_name):
@@ -762,28 +1034,48 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             botocore.exceptions.BotoCoreError,
             botocore.exceptions.ClientError,
         ) as err:
-            self.logger.error(
+            classic.error(
                 "  Failed to list objects in %s on the %s: %s", bucket_name, label, err
             )
-            self.logger.debug(
+            classic.debug(
                 "    Listed %d objects across %d page(s) before the failure",
                 len(objects),
                 page_count,
             )
+            bucket_log.error(
+                event(
+                    "Listing failed",
+                    bucket=bucket_name,
+                    side=label,
+                    listed=len(objects),
+                    status_code=status_code(err),
+                    error=err,
+                )
+            )
             return None
 
-        self.logger.debug(
+        classic.debug(
             "    Found %d objects across %d page(s)", len(objects), page_count
         )
 
+        sizes = [size for size, _ in objects.values()]
         if objects:
-            sizes = [size for size, _ in objects.values()]
             total_size = sum(sizes)
             avg_size = total_size / len(sizes)
-            self.logger.debug("    Total size: %s", self._format_bytes(total_size))
-            self.logger.debug("    Average size: %s", self._format_bytes(int(avg_size)))
-            self.logger.debug("    Largest: %s", self._format_bytes(max(sizes)))
-            self.logger.debug("    Smallest: %s", self._format_bytes(min(sizes)))
+            classic.debug("    Total size: %s", self._format_bytes(total_size))
+            classic.debug("    Average size: %s", self._format_bytes(int(avg_size)))
+            classic.debug("    Largest: %s", self._format_bytes(max(sizes)))
+            classic.debug("    Smallest: %s", self._format_bytes(min(sizes)))
+        bucket_log.debug(
+            event(
+                "Listed",
+                bucket=bucket_name,
+                side=label,
+                objects=len(objects),
+                pages=page_count,
+                size=log_size(sum(sizes)),
+            )
+        )
 
         return objects
 
@@ -797,26 +1089,52 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 outcome, size = self._copy_once(bucket, key)
             except Exception as err:  # pylint: disable=broad-except
                 if attempt == COPY_ATTEMPTS:
-                    self.logger.error("    ✗ Failed to copy %s: %s", key, err)
+                    classic.error("    ✗ Failed to copy %s: %s", key, err)
+                    hint = None
                     if self.verify_checksums and digest_error(err):
-                        self.logger.error(
+                        classic.error(
                             "      If this store's ETags aren't MD5s of the content, "
                             "set sync.verify_checksums to false"
                         )
+                        hint = (
+                            "set sync.verify_checksums to false if the destination's "
+                            "ETags aren't MD5s of the content"
+                        )
+                    copy_log.error(
+                        event(
+                            "Copy failed",
+                            bucket=bucket,
+                            key=key,
+                            attempts=COPY_ATTEMPTS,
+                            error=err,
+                            hint=hint,
+                        )
+                    )
                     return None
-                self.logger.warning(
+                classic.warning(
                     "    Retrying %s (attempt %d of %d): %s",
                     key,
                     attempt + 1,
                     COPY_ATTEMPTS,
                     err,
                 )
+                copy_log.warning(
+                    event(
+                        "Copy retry",
+                        bucket=bucket,
+                        key=key,
+                        attempt=attempt + 1,
+                        wait=log_span(RETRY_DELAY * attempt),
+                        error=err,
+                    )
+                )
                 time.sleep(RETRY_DELAY * attempt)
                 continue
 
             with self._stats_lock:
                 self.stats["bytes_transferred"] += size
-            self.logger.debug("    ✓ %s [%s]", key, self._format_bytes(size))
+            classic.debug("    ✓ %s [%s]", key, self._format_bytes(size))
+            copy_log.debug(event("Copied", bucket=bucket, key=key, size=log_size(size)))
             return outcome
         return None
 
@@ -833,10 +1151,19 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         etag = head.get("ETag")
         extra = metadata_of(head)
         if head.get("ExpiresString") and "Expires" not in extra:
-            self.logger.warning(
+            classic.warning(
                 "    ⚠ %s: its Expires header, %r, isn't a date, so it isn't copied",
                 key,
                 head["ExpiresString"],
+            )
+            copy_log.warning(
+                event(
+                    "Expires not copied",
+                    bucket=bucket,
+                    key=key,
+                    expires=head["ExpiresString"],
+                    reason="not_a_date",
+                )
             )
         open_source = partial(self._open_source, bucket, key, etag)
         if self.verify_checksums:
@@ -886,10 +1213,20 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 extra,
                 whole_md5=md5,
             )
-            self.logger.warning(
+            classic.warning(
                 "    ⚠ %s is over 5 GiB, too big for one PUT, so its copy has a "
                 "multipart ETag; its MD5 matched the source's",
                 key,
+            )
+            copy_log.warning(
+                event(
+                    "Copy has a multipart ETag",
+                    bucket=bucket,
+                    key=key,
+                    size=log_size(size),
+                    reason="over_5gib",
+                    md5="matched",
+                )
             )
             return VERIFIED
 
@@ -906,13 +1243,23 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             if parts
             else "its ETag isn't an MD5"
         )
-        self.logger.warning(
+        classic.warning(
             "    ⚠ %s: copied, but %s, so the copy isn't verified against the "
             "source (source ETag %s, copy %s)",
             key,
             reason,
             source_etag,
             copied,
+        )
+        copy_log.warning(
+            event(
+                "Copy not verified",
+                bucket=bucket,
+                key=key,
+                reason="part_sizes_unknown" if parts else "etag_not_md5",
+                source_etag=source_etag,
+                copy_etag=copied,
+            )
         )
         return UNVERIFIED
 
@@ -962,7 +1309,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             for number, length in enumerate(lengths, 1):
                 fetch = partial(open_source, start, start + length - 1)
                 reader, etag = self._upload_part(
-                    send, key, number, fetch, length, whole
+                    send, (bucket, key), number, fetch, length, whole
                 )
                 whole = reader.whole
                 start += length
@@ -986,12 +1333,13 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         return check_stored(response, expected, f"{expected} as its parts give")
 
     # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-    def _upload_part(self, send, key, number, fetch, length, whole):
+    def _upload_part(self, send, where, number, fetch, length, whole):
         """Stream one part from the source, returning its reader and checked ETag.
 
         A part that fails to arrive is read from the source and sent again, up to
         COPY_ATTEMPTS in all, so a dropped connection costs that part, not the object.
         """
+        bucket, key = where
         for attempt in range(1, COPY_ATTEMPTS + 1):
             body = fetch() if length else io.BytesIO()
             reader = HashingReader(body, length, whole.copy() if whole else None)
@@ -1000,9 +1348,20 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             except Exception as err:  # pylint: disable=broad-except
                 if attempt == COPY_ATTEMPTS:
                     raise
-                self.logger.warning(
+                classic.warning(
                     "    Retrying part %d of %s (attempt %d of %d): %s",
                     *(number, key, attempt + 1, COPY_ATTEMPTS, err),
+                )
+                copy_log.warning(
+                    event(
+                        "Part retry",
+                        bucket=bucket,
+                        key=key,
+                        part=number,
+                        attempt=attempt + 1,
+                        wait=log_span(RETRY_DELAY * attempt),
+                        error=err,
+                    )
                 )
                 time.sleep(RETRY_DELAY * attempt)
                 continue
@@ -1018,18 +1377,31 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 Bucket=bucket, Key=key, UploadId=upload_id
             )
         except Exception as err:  # pylint: disable=broad-except
-            self.logger.warning(
+            classic.warning(
                 "    ⚠ Couldn't abort the multipart upload of %s: %s", key, err
+            )
+            copy_log.warning(
+                event("Upload abort failed", bucket=bucket, key=key, error=err)
             )
 
     def delete_object(self, bucket: str, key: str) -> bool:
         """Remove object from destination."""
         try:
             self.dest_client.delete_object(Bucket=bucket, Key=key)
-            self.logger.debug("    ✓ Deleted: %s", key)
+            classic.debug("    ✓ Deleted: %s", key)
+            delete_log.debug(event("Deleted", bucket=bucket, key=key))
             return True
         except botocore.exceptions.ClientError as err:
-            self.logger.error("    ✗ Failed to delete %s: %s", key, err)
+            classic.error("    ✗ Failed to delete %s: %s", key, err)
+            delete_log.error(
+                event(
+                    "Delete failed",
+                    bucket=bucket,
+                    key=key,
+                    status_code=status_code(err),
+                    error=err,
+                )
+            )
             return False
 
     @staticmethod
@@ -1055,6 +1427,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def _calculate_differences(
         self,
+        bucket: str,
         src_objects: Dict[str, Tuple[int, str]],
         dest_objects: Dict[str, Tuple[int, str]],
     ) -> Tuple[List[Tuple[str, int]], Set[str], int]:
@@ -1067,36 +1440,66 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             if key not in dest_objects:
                 to_copy.append((key, size))
                 total_copy_bytes += size
-                self.logger.debug(
-                    "    New file: %s (%s)", key, self._format_bytes(size)
+                classic.debug("    New file: %s (%s)", key, self._format_bytes(size))
+                copy_log.debug(
+                    event(
+                        "To copy",
+                        bucket=bucket,
+                        key=key,
+                        reason="new",
+                        size=log_size(size),
+                    )
                 )
                 continue
             dest_size, dest_etag = dest_objects[key]
             if dest_size != size:
                 to_copy.append((key, size))
                 total_copy_bytes += size
-                self.logger.debug(
+                classic.debug(
                     "    Changed: %s (src:%s != dst:%s)",
                     key,
                     self._format_bytes(size),
                     self._format_bytes(dest_size),
                 )
+                copy_log.debug(
+                    event(
+                        "To copy",
+                        bucket=bucket,
+                        key=key,
+                        reason="size",
+                        source_bytes=size,
+                        destination_bytes=dest_size,
+                    )
+                )
             elif self.compare == "etag" and dest_etag != etag:
                 to_copy.append((key, size))
                 total_copy_bytes += size
-                self.logger.debug(
+                classic.debug(
                     "    Changed: %s (ETag src:%s != dst:%s)", key, etag, dest_etag
+                )
+                copy_log.debug(
+                    event(
+                        "To copy",
+                        bucket=bucket,
+                        key=key,
+                        reason="etag",
+                        source=etag,
+                        destination=dest_etag,
+                    )
                 )
 
         if self.delete_extraneous:
             extra = set(dest_objects.keys()) - set(src_objects.keys())
             if extra:
                 to_delete = extra
-                self.logger.debug("  Files to delete: %d", len(to_delete))
+                classic.debug("  Files to delete: %d", len(to_delete))
                 for k in list(to_delete)[:5]:
-                    self.logger.debug("    - %s", k)
+                    classic.debug("    - %s", k)
                 if len(to_delete) > 5:
-                    self.logger.debug("    ... and %d more", len(to_delete) - 5)
+                    classic.debug("    ... and %d more", len(to_delete) - 5)
+                if delete_log.isEnabledFor(logging.DEBUG):
+                    for key in sorted(to_delete):
+                        delete_log.debug(event("To delete", bucket=bucket, key=key))
 
         return to_copy, to_delete, total_copy_bytes
 
@@ -1110,7 +1513,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if not to_copy:
             return 0, 0
 
-        self.logger.debug("  Starting parallel copy (%d workers)...", self.max_workers)
+        classic.debug("  Starting parallel copy (%d workers)...", self.max_workers)
         copy_start = time.time()
         success = 0
         failed = 0
@@ -1135,7 +1538,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                     self.stats["errors"] += 1
 
                 if completed % 50 == 0:
-                    self.logger.debug(
+                    classic.debug(
                         "  Progress: %d/%d (%.0f%%) - %d ok, %d failed",
                         completed,
                         len(to_copy),
@@ -1143,46 +1546,102 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                         success,
                         failed,
                     )
+                    copy_log.debug(
+                        event(
+                            "Copy progress",
+                            bucket=bucket_name,
+                            done=completed,
+                            total=len(to_copy),
+                            failed=failed,
+                        )
+                    )
 
         copy_duration = time.time() - copy_start
         throughput = total_copy_bytes / copy_duration if copy_duration > 0 else 0.0
-        self.logger.info(
+        classic.info(
             "  ✓ Copied %d objects in %.1fs (%s/s)",
             success,
             copy_duration,
             self._format_bytes(int(throughput)),
         )
         if unverified > 0:
-            self.logger.warning(
-                "  ⚠ %d copies not verified against the source", unverified
-            )
+            classic.warning("  ⚠ %d copies not verified against the source", unverified)
         if failed > 0:
-            self.logger.warning("  ⚠ %d objects failed to copy", failed)
+            classic.warning("  ⚠ %d objects failed to copy", failed)
 
         return success, failed
 
-    def sync_bucket(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+    @contextmanager
+    def _finishing(self, bucket: str, verifying: bool = False):
+        """End a bucket's work with one Bucket finished line, however the work ends.
+
+        The work fills in the dict it's given with what it found, such as the number
+        of objects on the source.
+        """
+        started = time.monotonic()
+        before = dict(self.stats)
+        differences = sum(self.differences.values())
+        found: dict = {}
+        result = "failed"
+        try:
+            yield found
+            result = "success"
+        except (StopRequested, KeyboardInterrupt):
+            result = "stopped"
+            raise
+        finally:
+            done = {key: self.stats[key] - value for key, value in before.items()}
+            differed = sum(self.differences.values()) > differences
+            if result == "success" and (done["errors"] or differed):
+                result = "failed"
+            if result == "failed":
+                self.buckets_failed += 1
+            moved = {}
+            if not verifying:
+                moved = {
+                    "copied": done["objects_copied"],
+                    "deleted": done["objects_deleted"],
+                    "size": log_size(done["bytes_transferred"]),
+                }
+            bucket_log.info(
+                event(
+                    "Bucket finished",
+                    result=result,
+                    bucket=bucket,
+                    objects=found.get("objects"),
+                    **moved,
+                    errors=done["errors"] or None,
+                    unverified=done["objects_unverified"] or None,
+                    duration=log_span(time.monotonic() - started),
+                )
+            )
+
+    def sync_bucket(
         self, bucket_name: str, bucket_num: int, total_buckets: int
     ) -> None:
         """Synchronize single bucket from source to destination."""
-        self.logger.info("")
-        self.logger.info("=" * 70)
-        self.logger.info("[%d/%d]: %s", bucket_num, total_buckets, bucket_name)
-        self.logger.info("=" * 70)
+        classic.info("")
+        classic.info("=" * 70)
+        classic.info("[%d/%d]: %s", bucket_num, total_buckets, bucket_name)
+        classic.info("=" * 70)
+        with self._finishing(bucket_name) as found:
+            self._sync_bucket(bucket_name, found)
 
+    # pylint: disable-next=too-many-locals,too-many-branches,too-many-statements
+    def _sync_bucket(self, bucket_name: str, found: dict) -> None:
         bucket_start = time.time()
 
-        self.logger.debug("  Checking if bucket exists on destination...")
+        classic.debug("  Checking if bucket exists on destination...")
         exists = self.bucket_exists(bucket_name)
         if exists is None:
-            self.logger.warning("  Skipping bucket due to HeadBucket failure")
+            classic.warning("  Skipping bucket due to HeadBucket failure")
             self.stats["buckets_skipped"] += 1
             self.stats["errors"] += 1
             return
         if exists:
-            self.logger.debug("  Bucket already exists on destination")
+            classic.debug("  Bucket already exists on destination")
         elif not self.create_bucket(bucket_name):
-            self.logger.warning("  Skipping bucket due to creation failure")
+            classic.warning("  Skipping bucket due to creation failure")
             self.stats["buckets_skipped"] += 1
             return
 
@@ -1196,28 +1655,40 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 self.dest_client, bucket_name, "destination"
             )
         if src_objects is None or dest_objects is None:
-            self.logger.warning("  Skipping bucket due to listing failure")
+            classic.warning("  Skipping bucket due to listing failure")
             self.stats["buckets_skipped"] += 1
             self.stats["errors"] += 1
             return
 
-        self.logger.info("  Source: %d objects", len(src_objects))
-        self.logger.info("  Destination: %d objects", len(dest_objects))
+        classic.info("  Source: %d objects", len(src_objects))
+        classic.info("  Destination: %d objects", len(dest_objects))
+        found["objects"] = len(src_objects)
 
         # Calculate differences
-        self.logger.debug("  Calculating differences...")
+        classic.debug("  Calculating differences...")
         to_copy, to_delete, total_copy_bytes = self._calculate_differences(
-            src_objects, dest_objects
+            bucket_name, src_objects, dest_objects
+        )
+        bucket_log.debug(
+            event(
+                "Bucket compared",
+                bucket=bucket_name,
+                objects=len(src_objects),
+                destination_objects=len(dest_objects),
+                copies=len(to_copy),
+                deletes=len(to_delete),
+                size=log_size(total_copy_bytes),
+            )
         )
 
         if not to_copy and not to_delete:
-            self.logger.info("  ✓ Already synchronized (no changes needed)")
+            classic.info("  ✓ Already synchronized (no changes needed)")
             self.stats["buckets_processed"] += 1
             bucket_duration = time.time() - bucket_start
-            self.logger.debug("  Bucket processing time: %.1fs", bucket_duration)
+            classic.debug("  Bucket processing time: %.1fs", bucket_duration)
             return
 
-        self.logger.info(
+        classic.info(
             "  Actions: %d to copy (%s), %d to delete",
             len(to_copy),
             self._format_bytes(total_copy_bytes),
@@ -1232,7 +1703,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             to_delete = set()
 
         if to_delete:
-            self.logger.debug(
+            classic.debug(
                 "  Starting parallel delete (%d workers)...", self.max_workers
             )
             delete_start = time.time()
@@ -1251,15 +1722,15 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                         self.stats["errors"] += 1
 
             delete_duration = time.time() - delete_start
-            self.logger.info(
+            classic.info(
                 "  ✓ Deleted %d objects in %.1fs", success_del, delete_duration
             )
             if failed_del > 0:
-                self.logger.warning("  ⚠ %d objects failed to delete", failed_del)
+                classic.warning("  ⚠ %d objects failed to delete", failed_del)
 
         bucket_duration = time.time() - bucket_start
-        self.logger.info("  ✓ Bucket completed in %.1fs", bucket_duration)
-        self.logger.debug(
+        classic.info("  ✓ Bucket completed in %.1fs", bucket_duration)
+        classic.debug(
             "  Bucket stats: copied=%d, deleted=%d, errors=%d",
             success_copies,
             self.stats["objects_deleted"],
@@ -1272,20 +1743,30 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         limit = self.max_delete_percent_by_bucket.get(bucket, self.max_delete_percent)
         if limit is None or len(to_delete) * 100 <= limit * len(dest_objects):
             return False
-        self.logger.error(
+        classic.error(
             "  ✗ Not deleting %d of the %d objects at the destination: that's over "
             "its %d%% delete limit. Check the source, and if they should go, run "
             "once with --max-delete-percent 100",
             *(len(to_delete), len(dest_objects), limit),
+        )
+        bucket_log.error(
+            event(
+                "Deletes held back",
+                bucket=bucket,
+                deletes=len(to_delete),
+                objects=len(dest_objects),
+                limit=f"{limit}%",
+                hint="if they should go, run once with --max-delete-percent 100",
+            )
         )
         self.stats["errors"] += 1
         return True
 
     def mirror_all_buckets(self) -> None:
         """Execute full mirror operation across all buckets."""
-        self.logger.debug("=" * 70)
-        self.logger.debug("BUCKET DISCOVERY")
-        self.logger.debug("=" * 70)
+        classic.debug("=" * 70)
+        classic.debug("BUCKET DISCOVERY")
+        classic.debug("=" * 70)
 
         buckets = self.get_source_buckets()
 
@@ -1293,12 +1774,13 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             return
 
         if not buckets:
-            self.logger.warning("No buckets found to sync")
+            classic.warning("No buckets found to sync")
+            log.warning(event("No buckets to mirror"))
             return
 
-        self.logger.info("")
-        self.logger.info("Starting synchronization of %d bucket(s)", len(buckets))
-        self.logger.info(
+        classic.info("")
+        classic.info("Starting synchronization of %d bucket(s)", len(buckets))
+        classic.info(
             "Performance: %d workers, %s multipart threshold",
             self.max_workers,
             self._format_bytes(self.multipart_threshold),
@@ -1312,11 +1794,12 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         buckets = self.get_source_buckets()
         if not buckets:
             if buckets is not None:
-                self.logger.warning("No buckets found to verify")
+                classic.warning("No buckets found to verify")
+                log.warning(event("No buckets to verify"))
             return
 
-        self.logger.info("")
-        self.logger.info("Verifying %d bucket(s); nothing is written", len(buckets))
+        classic.info("")
+        classic.info("Verifying %d bucket(s); nothing is written", len(buckets))
         for idx, bucket in enumerate(buckets, 1):
             self.verify_bucket(bucket, idx, len(buckets), check_metadata)
 
@@ -1324,11 +1807,14 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         self, bucket: str, bucket_num: int, total_buckets: int, check_metadata: bool
     ) -> None:
         """Report what differs between one bucket's source and destination."""
-        self.logger.info("")
-        self.logger.info("=" * 70)
-        self.logger.info("[%d/%d]: %s", bucket_num, total_buckets, bucket)
-        self.logger.info("=" * 70)
+        classic.info("")
+        classic.info("=" * 70)
+        classic.info("[%d/%d]: %s", bucket_num, total_buckets, bucket)
+        classic.info("=" * 70)
+        with self._finishing(bucket, verifying=True) as listed:
+            self._verify_bucket(bucket, check_metadata, listed)
 
+    def _verify_bucket(self, bucket: str, check_metadata: bool, listed: dict) -> None:
         exists = self.bucket_exists(bucket)
         src = (
             None
@@ -1339,30 +1825,31 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if src is not None and exists:
             dest = self.list_objects(self.dest_client, bucket, "destination")
         if src is None or dest is None:
-            self.logger.warning("  Skipping bucket: it couldn't be checked in full")
+            classic.warning("  Skipping bucket: it couldn't be checked in full")
             self.stats["buckets_skipped"] += 1
             self.stats["errors"] += 1
             return
 
-        self.logger.info("  Source: %d objects", len(src))
+        classic.info("  Source: %d objects", len(src))
+        listed["objects"] = len(src)
         if exists:
-            self.logger.info("  Destination: %d objects", len(dest))
+            classic.info("  Destination: %d objects", len(dest))
         else:
-            self.logger.warning("  ✗ Bucket missing on the destination")
+            classic.warning("  ✗ Bucket missing on the destination")
+            verify_log.error(event("Bucket missing", bucket=bucket, side="destination"))
             self.differences["missing_buckets"] += 1
 
         common = [key for key in src if key in dest]
-        size = self._format_bytes
         found = {
-            "missing": [key for key in src if key not in dest],
-            "extra": [key for key in dest if key not in src],
+            "missing": [(key, {}) for key in src if key not in dest],
+            "extra": [(key, {}) for key in dest if key not in src],
             "size": [
-                f"{key} (src:{size(src[key][0])} != dst:{size(dest[key][0])})"
+                (key, {"source": src[key][0], "destination": dest[key][0]})
                 for key in common
                 if src[key][0] != dest[key][0]
             ],
             "etag": [
-                f"{key} (src:{src[key][1]} != dst:{dest[key][1]})"
+                (key, {"source": src[key][1], "destination": dest[key][1]})
                 for key in common
                 if self.compare == "etag"
                 and src[key][0] == dest[key][0]
@@ -1372,6 +1859,15 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 self._metadata_differences(bucket, common) if check_metadata else []
             ),
         }
+        self._report_found(bucket, found, check_metadata)
+        if exists and not any(found.values()):
+            classic.info("  ✓ Destination matches")
+        self.stats["buckets_processed"] += 1
+        self.stats["objects_checked"] += len(src)
+
+    def _report_found(self, bucket: str, found: dict, check_metadata: bool) -> None:
+        """Count and log each kind of difference in one bucket: the first five of each
+        as warnings, the rest at debug, then the bucket's counts as an error."""
         descriptions = {
             "missing": "missing on the destination",
             "extra": "only on the destination",
@@ -1379,31 +1875,61 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             "etag": "with a different ETag",
             "metadata": "with different metadata",
         }
-        for kind, lines in found.items():
-            self.differences[kind] += len(lines)
+        for kind, items in found.items():
+            self.differences[kind] += len(items)
+            lines = [self._difference_line(kind, key, seen) for key, seen in items]
             self._report_differences(descriptions[kind], sorted(lines))
+            for index, (key, seen) in enumerate(sorted(items, key=lambda i: i[0])):
+                verify_log.log(
+                    logging.WARNING if index < 5 else logging.DEBUG,
+                    object_differs(bucket, key, kind, seen),
+                )
+        if not any(found.values()):
+            return
+        counts = {kind: len(items) for kind, items in found.items()}
+        verify_log.error(
+            event(
+                "Bucket differs",
+                bucket=bucket,
+                missing=counts["missing"],
+                extra=counts["extra"],
+                size_differs=counts["size"],
+                etag_differs=counts["etag"] if self.compare == "etag" else None,
+                metadata_differs=counts["metadata"] if check_metadata else None,
+            )
+        )
 
-        if exists and not any(found.values()):
-            self.logger.info("  ✓ Destination matches")
-        self.stats["buckets_processed"] += 1
-        self.stats["objects_checked"] += len(src)
+    def _difference_line(self, kind: str, key: str, seen: dict) -> str:
+        """One difference as the classic output lists it."""
+        if kind == "size":
+            source = self._format_bytes(seen["source"])
+            destination = self._format_bytes(seen["destination"])
+            return f"{key} (src:{source} != dst:{destination})"
+        if kind == "etag":
+            return f"{key} (src:{seen['source']} != dst:{seen['destination']})"
+        if kind == "metadata":
+            return f"{key} ({', '.join(seen['headers'])})"
+        return key
 
     def _report_differences(self, description: str, lines: List[str]) -> None:
         """Log how many of one kind of difference, the first five, then the rest."""
         if not lines:
             return
-        self.logger.warning("  ✗ %d %s", len(lines), description)
+        classic.warning("  ✗ %d %s", len(lines), description)
         for line in lines[:5]:
-            self.logger.warning("    - %s", line)
+            classic.warning("    - %s", line)
         if len(lines) > 5:
-            self.logger.warning("    ... and %d more", len(lines) - 5)
+            classic.warning("    ... and %d more", len(lines) - 5)
             for line in lines[5:]:
-                self.logger.debug("    - %s", line)
+                classic.debug("    - %s", line)
 
-    def _metadata_differences(self, bucket: str, keys: List[str]) -> List[str]:
-        """HEAD each key on both sides, returning the keys whose metadata differs."""
+    def _metadata_differences(
+        self, bucket: str, keys: List[str]
+    ) -> List[Tuple[str, dict]]:
+        """HEAD each key on both sides, returning the keys whose metadata differs and
+        the headers that differ."""
 
-        def compare(key: str) -> Optional[str]:
+        def compare(key: str) -> Optional[Tuple[str, dict]]:
             try:
                 src = self.source_client.head_object(Bucket=bucket, Key=key)
                 dest = self.dest_client.head_object(Bucket=bucket, Key=key)
@@ -1411,16 +1937,24 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 botocore.exceptions.BotoCoreError,
                 botocore.exceptions.ClientError,
             ) as err:
-                self.logger.error(
-                    "    ✗ Failed to read the metadata of %s: %s", key, err
+                classic.error("    ✗ Failed to read the metadata of %s: %s", key, err)
+                verify_log.error(
+                    event(
+                        "Metadata read failed",
+                        bucket=bucket,
+                        key=key,
+                        status_code=status_code(err),
+                        error=err,
+                    )
                 )
                 with self._stats_lock:
                     self.stats["errors"] += 1
                 return None
             differ = metadata_differences(metadata_of(src), metadata_of(dest))
-            return f"{key} ({', '.join(differ)})" if differ else None
+            return (key, {"headers": differ}) if differ else None
 
-        self.logger.debug("  Comparing metadata of %d objects...", len(keys))
+        classic.debug("  Comparing metadata of %d objects...", len(keys))
+        verify_log.debug(event("Comparing metadata", bucket=bucket, objects=len(keys)))
         with self._workers() as executor:
             return [line for line in self._each_result(executor, compare, keys) if line]
 
@@ -1448,131 +1982,216 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             ]
         )
 
-        self.logger.info("")
-        self.logger.info("=" * 70)
-        self.logger.info("VERIFY SUMMARY")
-        self.logger.info("=" * 70)
+        classic.info("")
+        classic.info("=" * 70)
+        classic.info("VERIFY SUMMARY")
+        classic.info("=" * 70)
         duration = time.time() - self.stats["start_time"]
-        self.logger.info(
-            "Duration: %.1fs (%s)", duration, self._format_duration(duration)
-        )
+        classic.info("Duration: %.1fs (%s)", duration, self._format_duration(duration))
         if result == "MATCH":
-            self.logger.info("%s", line)
+            classic.info("%s", line)
         else:
-            self.logger.error("%s", line)
-        self.logger.info("=" * 70)
+            classic.error("%s", line)
+        classic.info("=" * 70)
         return result == "MATCH"
 
     def print_summary(self) -> None:
         """Generate and log final summary report."""
         duration = time.time() - self.stats["start_time"]
 
-        self.logger.info("")
-        self.logger.info("=" * 70)
-        self.logger.info("FINAL SUMMARY")
-        self.logger.info("=" * 70)
-        self.logger.info(
+        classic.info("")
+        classic.info("=" * 70)
+        classic.info("FINAL SUMMARY")
+        classic.info("=" * 70)
+        classic.info(
             "Started:  %s",
             datetime.fromtimestamp(self.stats["start_time"]).strftime(
                 "%Y-%m-%d %H:%M:%S"
             ),
         )
-        self.logger.info("Finished: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        self.logger.info(
-            "Duration: %.1fs (%s)", duration, self._format_duration(duration)
-        )
-        self.logger.info("")
-        self.logger.info("Buckets:")
-        self.logger.info("  - Processed: %d", self.stats["buckets_processed"])
-        self.logger.info("  - Created:   %d", self.stats["buckets_created"])
+        classic.info("Finished: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        classic.info("Duration: %.1fs (%s)", duration, self._format_duration(duration))
+        classic.info("")
+        classic.info("Buckets:")
+        classic.info("  - Processed: %d", self.stats["buckets_processed"])
+        classic.info("  - Created:   %d", self.stats["buckets_created"])
         if self.stats["buckets_skipped"] > 0:
-            self.logger.info("  - Skipped:   %d", self.stats["buckets_skipped"])
-        self.logger.info("")
-        self.logger.info("Objects:")
-        self.logger.info("  - Copied:    %d", self.stats["objects_copied"])
+            classic.info("  - Skipped:   %d", self.stats["buckets_skipped"])
+        classic.info("")
+        classic.info("Objects:")
+        classic.info("  - Copied:    %d", self.stats["objects_copied"])
         if self.stats["objects_unverified"] > 0:
-            self.logger.warning(
+            classic.warning(
                 "    ⚠ %d of them not verified against the source",
                 self.stats["objects_unverified"],
             )
-        self.logger.info("  - Deleted:   %d", self.stats["objects_deleted"])
-        self.logger.info("")
-        self.logger.info(
+        classic.info("  - Deleted:   %d", self.stats["objects_deleted"])
+        classic.info("")
+        classic.info(
             "Data transferred: %s",
             self._format_bytes(self.stats["bytes_transferred"]),
         )
 
         if duration > 0 and self.stats["bytes_transferred"] > 0:
             throughput = self.stats["bytes_transferred"] / duration
-            self.logger.info(
+            classic.info(
                 "Average throughput: %s/s",
                 self._format_bytes(int(throughput)),
             )
 
-        self.logger.info("")
+        classic.info("")
         if self.stats["errors"] > 0:
-            self.logger.warning("⚠ Errors encountered: %d", self.stats["errors"])
-            self.logger.info("Status: COMPLETED WITH ERRORS")
+            classic.warning("⚠ Errors encountered: %d", self.stats["errors"])
+            classic.info("Status: COMPLETED WITH ERRORS")
         else:
-            self.logger.info("✓ Status: COMPLETED SUCCESSFULLY")
+            classic.info("✓ Status: COMPLETED SUCCESSFULLY")
 
-        self.logger.info("=" * 70)
+        classic.info("=" * 70)
+
+    def run(self, verify: bool, check_metadata: bool) -> int:
+        """Check both endpoints, then mirror or verify, returning the exit code."""
+        if not self.verify_connections():
+            classic.error("Connection verification failed - aborting")
+            return 1
+        if verify:
+            self.verify_all_buckets(check_metadata)
+            return 0 if self.print_verify_summary(check_metadata) else 1
+        self.mirror_all_buckets()
+        self.print_summary()
+        return 1 if self.stats["errors"] > 0 else 0
+
+    def finished_fields(self, verify: bool, check_metadata: bool) -> dict:
+        """The run's numbers for its Run finished line."""
+        fields = {"buckets": self.buckets_selected, "failed": self.buckets_failed}
+        if verify:
+            counts = self.differences
+            return fields | {
+                "objects": self.stats["objects_checked"],
+                "missing_buckets": counts["missing_buckets"],
+                "missing": counts["missing"],
+                "extra": counts["extra"],
+                "size_differs": counts["size"],
+                "etag_differs": counts["etag"] if self.compare == "etag" else None,
+                "metadata_differs": counts["metadata"] if check_metadata else None,
+            }
+        return fields | {
+            "copied": self.stats["objects_copied"],
+            "unverified": self.stats["objects_unverified"] or None,
+            "deleted": self.stats["objects_deleted"],
+            "size": log_size(self.stats["bytes_transferred"]),
+        }
 
 
-def setup_logging(args: argparse.Namespace) -> logging.Logger:
-    """Configure logging with appropriate handlers and formatters."""
-    logger = logging.getLogger("s3mirror")
-    logger.setLevel(logging.DEBUG)
-
-    logger.handlers.clear()
-
+def console_level_for(args: argparse.Namespace) -> int:
+    """The lowest level the console shows for these flags."""
     if args.log_file and not args.debug:
-        console_level = logging.ERROR
-    elif args.quiet:
-        console_level = logging.ERROR
-    elif args.debug:
-        console_level = logging.DEBUG
-    else:
-        console_level = logging.INFO
-
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(console_level)
-
+        return logging.ERROR
+    if args.quiet:
+        return logging.ERROR
     if args.debug:
-        console_format = ColoredFormatter("[%(levelname)s] %(message)s")
-    else:
-        console_format = logging.Formatter("%(message)s")
+        return logging.DEBUG
+    return logging.INFO
 
-    console_handler.setFormatter(console_format)
-    logger.addHandler(console_handler)
 
-    if args.log_file:
-        file_handler = logging.FileHandler(args.log_file, mode="a")
-        file_handler.setLevel(logging.DEBUG)
-        file_format = logging.Formatter(
-            "%(asctime)s [%(levelname)-8s] %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
+def setup_logging(args: argparse.Namespace, verify: bool) -> str:
+    """Send the run's lines to the console in the format --log-format or
+    S3MIRROR_LOG_FORMAT names, and return that format.
+
+    Info and debug lines go to standard output, warnings and errors to standard error.
+    classic is the output from before the shared format, all on standard output.
+    """
+    chosen = args.log_format or os.environ.get("S3MIRROR_LOG_FORMAT", "")
+    chosen = chosen.strip().lower() or "console"
+    console_level = console_level_for(args)
+    libraries = [logging.getLogger(name) for name in (*S3_LIBRARIES, "py.warnings")]
+    for logger in (log, classic, *libraries):
+        logger.handlers.clear()
+
+    if chosen == "classic":
+        log.setLevel(logging.CRITICAL + 1)
+        classic.disabled = False
+        classic.propagate = False
+        classic.setLevel(logging.DEBUG)
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setLevel(console_level)
+        if args.debug:
+            console_format = ColoredFormatter("[%(levelname)s] %(message)s")
+        else:
+            console_format = logging.Formatter("%(message)s")
+        console_handler.setFormatter(console_format)
+        classic.addHandler(console_handler)
+        for logger in libraries:
+            logger.setLevel(logging.NOTSET)
+            logger.propagate = True
+        logging.captureWarnings(False)
+        return chosen
+
+    classic.disabled = True
+    LogFormat.component = "verify" if verify else "sync"
+    out = logging.StreamHandler(sys.stdout)
+    out.addFilter(lambda record: record.levelno < logging.WARNING)
+    out.setLevel(console_level)
+    err = logging.StreamHandler(sys.stderr)
+    err.setLevel(max(console_level, logging.WARNING))
+    for handler in (out, err):
+        handler.setFormatter(
+            LogFormat(json_lines=chosen == "json", journal=on_journal(handler.stream))
         )
-        file_handler.setFormatter(file_format)
-        logger.addHandler(file_handler)
+    log.setLevel(logging.DEBUG if args.log_file else console_level)
+    log.propagate = False
+    for logger in (log, *libraries):
+        logger.addHandler(out)
+        logger.addHandler(err)
+    for logger in libraries:
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
+    logging.captureWarnings(True)
+    if chosen not in (*LOG_FORMATS, "classic"):
+        log.warning(
+            event("Unknown S3MIRROR_LOG_FORMAT, logging as console", log_format=chosen)
+        )
+    return chosen
 
-        logger.info("")
-        logger.info("#" * 70)
-        logger.info("# NEW SESSION: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        logger.info("#" * 70)
 
-    return logger
+def open_log_file(args: argparse.Namespace, chosen: str) -> None:
+    """With --log-file, append every line, debug included, to the file as well."""
+    if not args.log_file:
+        return
+    file_handler = logging.FileHandler(args.log_file, mode="a")
+    file_handler.setLevel(logging.DEBUG)
+    if chosen != "classic":
+        file_handler.setFormatter(LogFormat(json_lines=chosen == "json"))
+        for name in (log.name, *S3_LIBRARIES, "py.warnings"):
+            logging.getLogger(name).addHandler(file_handler)
+        return
+    file_format = logging.Formatter(
+        "%(asctime)s [%(levelname)-8s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    file_handler.setFormatter(file_format)
+    classic.addHandler(file_handler)
+
+    classic.info("")
+    classic.info("#" * 70)
+    classic.info("# NEW SESSION: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    classic.info("#" * 70)
 
 
 class ConfigError(ValueError):
-    """Config values s3mirror won't run with, one problem per line."""
+    """Config values s3mirror won't run with, one problem per line.
 
-    def __init__(self, problems):
+    report, when given, is what the classic output prints in place of the problems.
+    """
+
+    def __init__(self, problems, report: Optional[str] = None):
         self.problems = [problems] if isinstance(problems, str) else list(problems)
+        self.classic_report = report
         super().__init__("\n".join(self.problems))
 
     def report(self, path) -> str:
         """The message for standard error: one line, or one line per problem."""
+        if self.classic_report:
+            return self.classic_report
         heading = (
             f"Error: Invalid config in {path}" if path else "Error: Invalid config"
         )
@@ -1766,58 +2385,58 @@ def apply_environment(config: dict, environ) -> Dict[str, str]:
 def load_config(config_path: Optional[str], environ=None) -> dict:
     """Load configuration from file or use defaults, then apply the environment."""
     environ = os.environ if environ is None else environ
-    if config_path:
-        config = read_config_file(config_path)
-    else:
-        config = deepcopy(DEFAULT_CONFIG)
     try:
+        if config_path:
+            config = read_config_file(config_path)
+        else:
+            config = deepcopy(DEFAULT_CONFIG)
         return validate_config(config, apply_environment(config, environ))
     except ConfigError as err:
-        print(err.report(config_path), file=sys.stderr)
+        if not classic.disabled:
+            print(err.report(config_path), file=sys.stderr)
+        for problem in err.problems:
+            log.error(event("Config unusable", file=config_path, error=problem))
         sys.exit(1)
 
 
 def read_config_file(config_path: str) -> dict:
-    """The config file merged over the defaults, exiting 1 if it can't be read."""
+    """The config file merged over the defaults, raising ConfigError if it can't be read."""
     config_file = Path(config_path)
 
     if not config_file.exists():
-        print(f"Error: Config file not found: {config_path}", file=sys.stderr)
-        sys.exit(1)
+        raise ConfigError(
+            "file not found", f"Error: Config file not found: {config_path}"
+        )
 
+    load = {".json": json.load, ".yaml": yaml.safe_load, ".yml": yaml.safe_load}.get(
+        config_file.suffix.lower()
+    )
     try:
         with open(config_file, "r", encoding="utf-8") as file:
-            config_suffix = config_file.suffix.lower()
-            if config_suffix == ".json":
-                user_config = json.load(file)
-            elif config_suffix in {".yaml", ".yml"}:
-                user_config = yaml.safe_load(file)
-            else:
-                print(
-                    "Error: Unsupported config format. Use .yaml, .yml or .json",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-
-        if user_config is None:
-            user_config = {}
-
-        if not isinstance(user_config, dict):
-            print(
-                "Error: Config file must contain a top-level mapping", file=sys.stderr
-            )
-            sys.exit(1)
-
-        config = deepcopy(DEFAULT_CONFIG)
-        for key, value in user_config.items():
-            if isinstance(config.get(key), dict) and isinstance(value, dict):
-                config[key].update(value)
-            else:
-                config[key] = value
-
+            user_config = load(file) if load else None
     except Exception as err:  # pylint: disable=broad-except
-        print(f"Error loading config file: {err}", file=sys.stderr)
-        sys.exit(1)
+        raise ConfigError(str(err), f"Error loading config file: {err}") from None
+    if not load:
+        raise ConfigError(
+            "not a .yaml, .yml or .json file",
+            "Error: Unsupported config format. Use .yaml, .yml or .json",
+        )
+
+    if user_config is None:
+        user_config = {}
+
+    if not isinstance(user_config, dict):
+        raise ConfigError(
+            "no top-level mapping",
+            "Error: Config file must contain a top-level mapping",
+        )
+
+    config = deepcopy(DEFAULT_CONFIG)
+    for key, value in user_config.items():
+        if isinstance(config.get(key), dict) and isinstance(value, dict):
+            config[key].update(value)
+        else:
+            config[key] = value
 
     return config
 
@@ -1921,6 +2540,13 @@ Examples:
         help="Log to file (console shows only errors unless --debug specified)",
     )
     parser.add_argument(
+        "--log-format",
+        choices=("console", "json", "classic"),
+        metavar="FORMAT",
+        help="console (the default), json, or classic for the older banner-style "
+        "output; S3MIRROR_LOG_FORMAT sets it too",
+    )
+    parser.add_argument(
         "-w",
         "--workers",
         type=positive_int,
@@ -1990,27 +2616,58 @@ def apply_flags(config: dict, args: argparse.Namespace) -> dict:
     return config
 
 
-def main():
-    """Main application entry point."""
-    args = parse_arguments()
+def delete_limit(sync: dict) -> str:
+    """The delete limit as the start-up block shows it, with any per-bucket limits."""
+    if not sync["delete_extraneous"]:
+        return "deletes off"
 
-    config = apply_flags(load_config(args.config), args)
-    verify = args.verify or args.verify_metadata
+    def percent(limit) -> str:
+        return "none" if limit is None else f"{limit}%"
 
-    if args.show_config:
-        print(json.dumps(redacted_config(config), indent=2))
-        sys.exit(0)
+    by_limit: Dict[str, List[str]] = {}
+    for bucket, limit in sync["max_delete_percent_by_bucket"].items():
+        by_limit.setdefault(percent(limit), []).append(bucket)
+    text = percent(sync["max_delete_percent"])
+    if by_limit:
+        overrides = "; ".join(
+            f"{limit} for {', '.join(buckets)}" for limit, buckets in by_limit.items()
+        )
+        text += f" ({overrides})"
+    return text
 
-    logger = setup_logging(args)
 
-    logger.info("=" * 70)
-    logger.info("S3 BUCKET MIRROR")
-    logger.info("Session started: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    logger.info("=" * 70)
+def run_settings(config: dict, verify: bool, check_metadata: bool) -> dict:
+    """The settings a run's start-up block shows, after its build."""
+    sync = config["sync"]
+    excluded = set(sync["exclude_buckets"])
+    named = [b for b in dict.fromkeys(sync["include_buckets"]) if b not in excluded]
+    settings = {
+        "build": __version__,
+        "source": config["source"]["endpoint_url"] or "AWS",
+        "destination": config["destination"]["endpoint_url"] or "AWS",
+        "buckets": len(named) if sync["include_buckets"] else "all on the source",
+        "workers": config["performance"]["max_workers"],
+    }
+    if verify:
+        compared = ["keys", "sizes"]
+        compared += ["ETags"] if sync["compare"] == "etag" else []
+        compared += ["metadata"] if check_metadata else []
+        settings["verify"] = f"{', '.join(compared[:-1])} and {compared[-1]}"
+        return settings
+    return settings | {
+        "delete_limit": delete_limit(sync),
+        "compare": sync["compare"],
+        "verify": "checksums" if sync["verify_checksums"] else "off",
+    }
 
-    # urllib3 warns on every request made without certificate checks. Say it once
-    # per endpoint instead, and only for one that really has them off: botocore
-    # verifies when verify is None, and a CA bundle path verifies too.
+
+def warn_unverified_tls(config: dict) -> None:
+    """Say once per endpoint that its certificates aren't checked.
+
+    urllib3 warns on every request made without certificate checks, so its warnings
+    are turned off, and only for an endpoint that really has them off: botocore
+    verifies when verify is None, and a CA bundle path verifies too.
+    """
     unverified = [
         label
         for label in ("source", "destination")
@@ -2019,7 +2676,36 @@ def main():
     if unverified:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     for label in unverified:
-        logger.warning("⚠ TLS certificate verification is off for the %s", label)
+        classic.warning("⚠ TLS certificate verification is off for the %s", label)
+        log.warning(event("TLS verification off", side=label))
+
+
+def main():
+    """Main application entry point."""
+    args = parse_arguments()
+    verify = args.verify or args.verify_metadata
+    chosen = setup_logging(args, verify)
+
+    config = apply_flags(load_config(args.config), args)
+
+    if args.show_config:
+        print(json.dumps(redacted_config(config), indent=2))
+        sys.exit(0)
+
+    open_log_file(args, chosen)
+
+    classic.info("=" * 70)
+    classic.info("S3 BUCKET MIRROR")
+    classic.info("Session started: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    classic.info("=" * 70)
+    log.info(
+        startup(
+            f"s3mirror {__version__} {'verify' if verify else 'mirror'} started",
+            **run_settings(config, verify, args.verify_metadata),
+        )
+    )
+
+    warn_unverified_tls(config)
 
     # SIGTERM, from kill, systemctl stop or docker stop, is handled like Ctrl+C.
     # Without a handler it ends the run mid-transfer, and in a container, where
@@ -2028,35 +2714,31 @@ def main():
         signum: signal.signal(signum, _stop_on_signal)
         for signum in (signal.SIGINT, signal.SIGTERM)
     }
+    started = time.monotonic()
+    mirror = None
     try:
-        mirror = S3Mirror(config, logger)
-
-        if not mirror.verify_connections():
-            logger.error("Connection verification failed - aborting")
-            sys.exit(1)
-
-        if verify:
-            mirror.verify_all_buckets(args.verify_metadata)
-            sys.exit(0 if mirror.print_verify_summary(args.verify_metadata) else 1)
-
-        mirror.mirror_all_buckets()
-        mirror.print_summary()
-
-        sys.exit(1 if mirror.stats["errors"] > 0 else 0)
-
+        mirror = S3Mirror(config)
+        code = mirror.run(verify, args.verify_metadata)
     except (StopRequested, KeyboardInterrupt) as stop:
         signum = getattr(stop, "signum", signal.SIGINT)
         if signum == signal.SIGINT:
-            logger.warning("\n\nOperation cancelled by user (Ctrl+C)")
+            classic.warning("\n\nOperation cancelled by user (Ctrl+C)")
         else:
-            logger.warning("Operation stopped by %s", signal.Signals(signum).name)
-        sys.exit(128 + signum)
+            classic.warning("Operation stopped by %s", signal.Signals(signum).name)
+        log.error(event("Stopped", signal=signal.Signals(signum).name))
+        code = 128 + signum
     except Exception as err:  # pylint: disable=broad-except
-        logger.exception("FATAL ERROR: %s", err)
-        sys.exit(1)
+        classic.exception("FATAL ERROR: %s", err)
+        log.error(event("Unexpected error", error=repr(err)), exc_info=True)
+        code = 1
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+
+    fields = mirror.finished_fields(verify, args.verify_metadata) if mirror else {}
+    result = {0: "success", 1: "failed"}.get(code, "stopped")
+    log_finished("Run finished", started, {"result": result, **fields})
+    sys.exit(code)
 
 
 if __name__ == "__main__":

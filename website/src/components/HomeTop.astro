@@ -1,10 +1,10 @@
 ---
 // The top of the home page: the title and lead on the left, and on the right a dark panel with a
 // copy-only run and part of what it printed, the config it ran with, and the commands for a
-// scheduled run. The output is real: s3mirror printed it for this config, run against an
-// in-process fake of the two endpoints rather than real S3, which is why the transfers are tiny.
-// It's an excerpt, and the comment lines say where it was cut. Keep it in step with the
-// quickstart, which shows the same run in full.
+// scheduled run. The output is real: s3mirror printed it for this config, run against two local
+// stand-ins for the endpoints rather than real S3, which is why the transfers are tiny. It's an
+// excerpt, and the comment lines say where it was cut. Keep it in step with the quickstart,
+// which shows the same run in full.
 import { links, product, release } from "../lib/site";
 
 const { title } = Astro.locals.starlightRoute.entry.data;
@@ -32,16 +32,19 @@ function shell(line: string, first: boolean): string {
 const commandLines = (lines: string[]) => lines.map((line, i) => shell(line, i === 0));
 const join = (commands: string[]) => commands.map((line) => line.replace(/^ +/, "  ")).join("\n");
 
-/** A line of s3mirror's console output: rules muted, the bucket named, marks and sizes coloured. */
+/** A line of s3mirror's console output: the time and component muted, the level and result coloured. */
 function output(line: string): string {
-  // The 70-column rules are clipped to the panel rather than scrolling it (see .rule below).
-  if (/^=+$/.test(line)) return span("rule", line);
-  const bucket = line.match(/^(\[\d+\/\d+\]: )(.*)$/);
-  if (bucket) return span("m", bucket[1]) + span("h", bucket[2]);
-  const marks: Record<string, string> = { "✓": "y", "⚠": "d", "✗": "e" };
-  return esc(line)
-    .replace(/\b\d+(?:\.\d+)?(?:KB|MB|GB|TB|B|s)?(?:\/s)?(?![\w-])/g, (n) => `<span class="k">${n}</span>`)
-    .replace(/^(\s*)([✓⚠✗])/, (_, indent, mark) => `${indent}<span class="${marks[mark]}">${mark}</span>`);
+  const parts = line.match(/^(\S+ )(DEBUG|INFO |WARN |ERROR)( \S+ +)(.*?)(?: \| (.*))?$/);
+  if (!parts) return esc(line);
+  const [, time, level, component, message, fields] = parts;
+  const levels: Record<string, string> = { DEBUG: "m", "INFO ": "y", "WARN ": "d", ERROR: "e" };
+  const pairs = (fields ?? "").split(" ").map((pair) => {
+    const [key, value] = pair.split(/=(.*)/);
+    const tone = value === "success" ? "y" : value === "failed" ? "e" : "k";
+    return span("m", `${key}=`) + span(tone, value);
+  });
+  const shown = fields ? span("m", " | ") + pairs.join(" ") : "";
+  return span("m", time) + span(levels[level], level) + span("m", component) + span("h", message) + shown;
 }
 
 /** A line of YAML: comments, section names, keys, strings and literals. */
@@ -64,14 +67,11 @@ destination:
   aws_access_key_id: "DEST_ACCESS_KEY"
   aws_secret_access_key: "DEST_SECRET_KEY"`;
 const run = ["s3mirror --config config.yaml --no-delete"];
-const bucketSection = `======================================================================
-[1/2]: app-data
-======================================================================
-  Source: 4 objects
-  Destination: 3 objects
-  Actions: 3 to copy (100.8KB), 0 to delete
-  ✓ Copied 3 objects in 0.0s (39.8MB/s)
-  ✓ Bucket completed in 0.0s`;
+const buckets = `2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
+2026-12-21T20:06:55Z INFO  bucket     Bucket created | bucket=media-assets region=us-east-1
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=media-assets objects=2 copied=2 deleted=0 size=742.4KiB duration=0s`;
+const finished =
+  "2026-12-21T20:06:55Z INFO  sync       Run finished | result=success buckets=2 failed=0 copied=5 deleted=0 size=843.2KiB duration=0s";
 const image = `${links.image}:${release.tagged ? release.version : "latest"}`;
 const scheduled = ["s3mirror --config /etc/s3mirror.yaml \\", "    --log-file /var/log/s3mirror.log"];
 const container = [
@@ -90,11 +90,11 @@ const tabs = [
     lines: [
       ...commandLines(run),
       "",
-      span("cm", "# after the connection checks, one section per bucket:"),
-      ...bucketSection.split("\n").map(output),
+      span("cm", "# after the start-up block, a line per bucket:"),
+      ...buckets.split("\n").map(output),
       "",
-      span("cm", "# and the summary ends with"),
-      output("✓ Status: COMPLETED SUCCESSFULLY"),
+      span("cm", "# and one for the run"),
+      output(finished),
     ],
   },
   {
@@ -451,14 +451,6 @@ const copyIcon =
   }
   pre :global(.y) {
     color: #3cd788;
-  }
-  /* A rule of = signs: muted, and cut off at the panel's edge instead of widening it. */
-  pre :global(.rule) {
-    display: inline-block;
-    width: 100%;
-    overflow: hidden;
-    vertical-align: top;
-    color: #7d8999;
   }
   pre :global(.e) {
     color: #ff5d6c;

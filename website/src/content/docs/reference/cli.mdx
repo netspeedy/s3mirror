@@ -20,8 +20,9 @@ export const verifyOptions = [
 
 export const outputOptions = [
   { short: "-q", flag: "--quiet", description: "Print only error lines on the console. Wins over `--debug` when both are given." },
-  { short: "-d", flag: "--debug", description: "Print everything on the console, each line prefixed with its level: every listing, comparison, copy and deletion. With `--log-file`, keeps the console at debug instead of errors only." },
-  { short: "-l", flag: "--log-file", arg: "FILE", description: "Append a full debug log, with timestamps, to this file, and print only error lines on the console unless `--debug` is also given. The directory must already exist." },
+  { short: "-d", flag: "--debug", description: "Print debug lines on the console too: every listing, comparison, copy and deletion. With `--log-file`, keeps the console at debug instead of errors only." },
+  { short: "-l", flag: "--log-file", arg: "FILE", description: "Append every line, debug included, to this file in the same format as the console, and print only error lines on the console unless `--debug` is also given. The directory must already exist." },
+  { flag: "--log-format", arg: "FORMAT", default: "console", description: "How lines are written: `console`, one line each with the time, level and component; `json`, one object per line; or `classic`, the banner-style output s3mirror printed before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it when the flag isn't given." },
 ];
 
 export const otherOptions = [
@@ -33,7 +34,7 @@ export const otherOptions = [
 ## Usage
 
 ```bash
-s3mirror [-c FILE] [-w N] [--bucket NAME ...] [--no-delete] [--max-delete-percent N] [-q] [-d] [-l FILE]
+s3mirror [-c FILE] [-w N] [--bucket NAME ...] [--no-delete] [--max-delete-percent N] [-q] [-d] [-l FILE] [--log-format FORMAT]
 s3mirror [-c FILE] [--bucket NAME ...] --verify | --verify-metadata
 s3mirror -c FILE --show-config
 s3mirror --version
@@ -50,22 +51,21 @@ every source bucket that isn't excluded. There are no flags to pick prefixes or 
 
 <FlagTable flags={verifyOptions} />
 
-The last line of a check is the verdict, and it always has the same fields, so you can grep or
-parse it:
+The last line of a check is its `Run finished` line, with the counts of each kind of difference:
 
 ```text title="Output"
-Verify: MISMATCH buckets=1 objects=8 missing_buckets=0 missing=0 extra=0 size=0 etag=1 metadata=- errors=0
+2026-12-21T20:06:56Z INFO  verify     Run finished | result=failed buckets=1 failed=1 objects=8 missing_buckets=0 missing=0 extra=0 size_differs=0 etag_differs=1 duration=0s
 ```
 
-The first word is `MATCH`, `MISMATCH` when anything differs, or `INCOMPLETE` when a bucket couldn't
-be checked in full. `-` means that comparison wasn't made. [Verification](/s3mirror/how-it-works/verification/#checking-a-mirror)
-has the detail.
+`result` is `success` when everything matched and `failed` when anything differed or a bucket
+couldn't be checked in full. A count is left out when that comparison wasn't made.
+[Verification](/s3mirror/how-it-works/verification/#checking-a-mirror) has the detail.
 
 ## Output
 
 <FlagTable flags={outputOptions} />
 
-These three only change where output goes and how much of it there is. [Logging](/s3mirror/reference/logging/)
+These four only change where output goes, how much of it there is and how it's written. [Logging](/s3mirror/reference/logging/)
 has the console level for every combination and the format of each destination.
 
 ## Other
@@ -83,14 +83,15 @@ lists them. Everything else comes from the file.
 
 ## Errors
 
-An unknown flag, a missing value, an empty `--bucket` or a `--workers` value that isn't a positive
-whole number prints usage and the problem to standard error and exits 2, before anything else
-happens:
+An unknown flag, a missing value, an empty `--bucket`, a `--workers` value that isn't a positive
+whole number or a `--log-format` other than the three prints usage and the problem to standard
+error and exits 2, before anything else happens. An unknown `S3MIRROR_LOG_FORMAT` isn't an error:
+s3mirror logs one warning and carries on in the console format.
 
 ```text title="Output"
-usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--bucket NAME]
-                [--no-delete] [--verify] [--verify-metadata] [--show-config]
-                [--version]
+usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [--log-format FORMAT]
+                [-w N] [--bucket NAME] [--no-delete] [--max-delete-percent N]
+                [--verify] [--verify-metadata] [--show-config] [--version]
 s3mirror: error: argument -w/--workers: must be greater than zero
 ```
 
@@ -99,29 +100,35 @@ s3mirror: error: argument -w/--workers: must be greater than zero
 ## `--help`
 
 ```text title="Output"
-usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [-w N] [--bucket NAME]
-                [--no-delete] [--verify] [--verify-metadata] [--show-config]
-                [--version]
+usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [--log-format FORMAT]
+                [-w N] [--bucket NAME] [--no-delete] [--max-delete-percent N]
+                [--verify] [--verify-metadata] [--show-config] [--version]
 
 S3 Bucket Mirror - Professional bucket synchronization
 
 options:
-  -h, --help           show this help message and exit
-  -c, --config FILE    Configuration file path (.yaml, .yml or .json)
-  -q, --quiet          Quiet mode - only errors (for cron)
-  -d, --debug          Debug mode - verbose output
-  -l, --log-file FILE  Log to file (console shows only errors unless --debug
-                       specified)
-  -w, --workers N      Number of parallel workers (default: max_workers, 20 if
-                       unset)
-  --bucket NAME        Mirror only this bucket; repeat for more (replaces
-                       include_buckets)
-  --no-delete          Don't delete extraneous files from destination
-  --verify             Compare source and destination, writing nothing; exit 1
-                       on a difference
-  --verify-metadata    Like --verify, and compare every object's metadata too
-  --show-config        Display configuration and exit
-  --version            show program's version number and exit
+  -h, --help            show this help message and exit
+  -c, --config FILE     Configuration file path (.yaml, .yml or .json)
+  -q, --quiet           Quiet mode - only errors (for cron)
+  -d, --debug           Debug mode - verbose output
+  -l, --log-file FILE   Log to file (console shows only errors unless --debug
+                        specified)
+  --log-format FORMAT   console (the default), json, or classic for the older
+                        banner-style output; S3MIRROR_LOG_FORMAT sets it too
+  -w, --workers N       Number of parallel workers (default: max_workers, 20
+                        if unset)
+  --bucket NAME         Mirror only this bucket; repeat for more (replaces
+                        include_buckets)
+  --no-delete           Don't delete extraneous files from destination
+  --max-delete-percent N
+                        Hold back a bucket's deletes when they'd remove over
+                        N% of what the destination holds, for every bucket
+                        this run (100 allows any)
+  --verify              Compare source and destination, writing nothing; exit
+                        1 on a difference
+  --verify-metadata     Like --verify, and compare every object's metadata too
+  --show-config         Display configuration and exit
+  --version             show program's version number and exit
 
 Examples:
   # Normal operation (console output)

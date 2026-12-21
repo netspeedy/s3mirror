@@ -5,7 +5,7 @@
 
 import pytest
 
-from tests.conftest import endpoint_config
+from tests.conftest import endpoint_config, logged, run_started
 
 IN_SYNC = {"exports/2026-11-01.csv": b"export 1"}
 
@@ -34,7 +34,7 @@ def test_anything_else_is_a_config_error(source, destination, config, run, value
 
     assert code == 1, output
     assert "sync.delete_extraneous must be true or false" in output
-    assert "S3 BUCKET MIRROR" not in output
+    assert not run_started(output)
     assert "stray.txt" in destination.objects("app-data")
 
 
@@ -61,7 +61,7 @@ def test_a_quoted_false_turns_verification_off(tls_source, destination, run):
     code, output = run(config)
 
     assert code == 0, output
-    assert "TLS certificate verification is off for the source" in output
+    assert logged(output, "TLS verification off", side="source")
     assert destination.objects("app-data") == IN_SYNC
 
 
@@ -74,7 +74,7 @@ def test_a_bad_verify_ssl_is_a_config_error(config, run, value):
 
     assert code == 1, output
     assert "destination.verify_ssl must be true, false" in output
-    assert "S3 BUCKET MIRROR" not in output
+    assert not run_started(output)
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ def test_a_value_s3mirror_cant_use_is_a_config_error(
 
     assert code == 1, output
     assert problem in output
-    assert "S3 BUCKET MIRROR" not in output
+    assert not run_started(output)
     assert destination.objects("scratch-bucket") == {"stray.txt": b"x"}
 
 

@@ -14,20 +14,21 @@ from pathlib import Path
 import pytest
 
 import s3mirror
+from tests.conftest import logged
 
 OBJECTS = {f"objects/{n:04}.txt": b"x" for n in range(300)}
 
 
 @pytest.mark.parametrize(
-    "signum, code, message",
+    "signum, code, name",
     [
-        (signal.SIGTERM, 143, "Operation stopped by SIGTERM"),
-        (signal.SIGINT, 130, "Operation cancelled by user (Ctrl+C)"),
+        (signal.SIGTERM, 143, "SIGTERM"),
+        (signal.SIGINT, 130, "SIGINT"),
     ],
     ids=["SIGTERM", "SIGINT"],
 )
 def test_a_signal_stops_queuing_work_and_exits(
-    source, destination, config, tmp_path, signum, code, message
+    source, destination, config, tmp_path, signum, code, name
 ):
     """The copies already running finish, the queued ones are dropped, and it exits.
 
@@ -53,7 +54,7 @@ def test_a_signal_stops_queuing_work_and_exits(
             output = []
             for line in process.stdout:
                 output.append(line)
-                if "✓ objects/" in line:
+                if "Copied | bucket=app-data key=objects/" in line:
                     process.send_signal(signum)
                     break
             output.extend(process.stdout)
@@ -63,7 +64,9 @@ def test_a_signal_stops_queuing_work_and_exits(
 
     text = "".join(output)
     assert process.returncode == code, text
-    assert message in text
-    assert "FINAL SUMMARY" not in text
+    assert logged(text, "Stopped", signal=name)
+    assert logged(text, "Bucket finished", bucket="app-data", result="stopped")
+    assert len(logged(text, "Run finished")) == 1
+    assert logged(text, "Run finished", result="stopped")
     copied = destination.client.list_objects_v2(Bucket="app-data").get("KeyCount", 0)
     assert 0 < copied < len(OBJECTS)

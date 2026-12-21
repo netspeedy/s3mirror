@@ -68,8 +68,8 @@ Mount the config file read-only and point `--config` at it:
 
 <Code lang="bash" code={run} />
 
-Output goes to the container's standard output unbuffered, so `docker logs` and CI logs show it as
-it happens, and `docker run` exits with s3mirror's exit code.
+Output goes to the container's standard output and standard error unbuffered, so `docker logs`
+and CI logs show it as it happens, and `docker run` exits with s3mirror's exit code.
 
 The container needs to reach both endpoints. If an endpoint's hostname only resolves on the host,
 or it's on `localhost`, run with `--network host` or use an address the container can reach.
@@ -157,8 +157,8 @@ Pair it with the timer on the Scheduling page. Use the UID and GID that own `/va
 
 `docker stop` sends `SIGTERM`, which s3mirror handles even as process 1 in the container. It drops
 the copies or deletions still queued for the current bucket, waits for the ones already running,
-logs `Operation stopped by SIGTERM` and exits 143 without a summary. The next run picks up where it
-left off.
+logs `Stopped | signal=SIGTERM` and a `Run finished` line with `result=stopped`, and exits 143. The
+next run picks up where it left off.
 
 `docker stop` only waits 10 seconds by default before it kills the container, which then exits 137,
 and a large object in flight can take longer than that. Give it more time with `docker stop -t 300`,

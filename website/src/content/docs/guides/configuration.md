@@ -13,7 +13,7 @@ lists every key with its default; this page is about putting a file together.
 ## The file format
 
 The format comes from the extension: `.yaml` or `.yml` is read as YAML, `.json` as JSON. Anything
-else stops with `Error: Unsupported config format. Use .yaml, .yml or .json` and exit code 1. The file has
+else stops with a `Config unusable` error and exit code 1. The file has
 to hold a mapping at the top level. An empty YAML file is read as an empty mapping, which leaves
 every default in place, placeholders included.
 
@@ -146,8 +146,8 @@ run before anything is written, so a misspelt name can't go unnoticed.
 Names must match exactly; there are no patterns or prefixes. Both lists have to be lists, even for
 one bucket, and a plain string is a config error. Excluded buckets are skipped on both sides, so
 their destination copies are neither updated nor deleted from, and exclusion wins over a named
-bucket. The run logs `Excluding 2 bucket(s): scratch-bucket, temporary-exports` when any of them
-are on the source.
+bucket. The run logs `Buckets excluded | count=2 names=scratch-bucket,temporary-exports` when any of
+them are on the source.
 
 There's no way to mirror only part of a bucket, or to rename a bucket on the way across.
 
