@@ -17,12 +17,12 @@ needs attention:
 ## 0
 
 The run went through every bucket and counted no errors. That includes runs that did nothing: every
-bucket already in sync, or `No buckets found to sync` because the source has none or they're all
-excluded. Copies that couldn't be verified against the source don't change it; the summary counts
-them.
+bucket already in sync, or `No buckets to mirror` because the source has none or they're all
+excluded. Copies that couldn't be verified against the source don't change it; the `Run finished`
+line counts them as `unverified`. Its `result` is `success` for a run that exits 0.
 
-With `--verify` or `--verify-metadata`, 0 means the verdict was `MATCH`: every selected bucket was
-checked in full and nothing differed.
+With `--verify` or `--verify-metadata`, 0 means every selected bucket was checked in full and
+nothing differed.
 
 `--show-config`, `--version` and `--help` also exit 0, without connecting to anything.
 
@@ -39,51 +39,49 @@ The run counted at least one error, which is one of:
 - the source's bucket list, if it couldn't be read again after the connection check, in which case
   no bucket is mirrored
 
-These don't stop the run: it finishes every bucket it can, prints the summary with
-`⚠ Errors encountered: N` and `Status: COMPLETED WITH ERRORS`, and then exits 1.
+These don't stop the run: it finishes every bucket it can, each of these buckets finishes with
+`result=failed`, and the run logs `Run finished` with `result=failed` and exits 1.
 
-With `--verify` or `--verify-metadata`, it exits 1 for a `MISMATCH` or `INCOMPLETE` verdict:
-anything that differs, a bucket missing at the destination, or a bucket or object that couldn't be
-checked.
+With `--verify` or `--verify-metadata`, it exits 1 when anything differs, a bucket is missing at
+the destination, or a bucket or object couldn't be checked.
 
 It also exits 1, without changing anything, when:
 
-- the connection check fails on either side (`Connection verification failed - aborting`),
-  including a named bucket that isn't on the source or that either side refuses to show
+- the connection check fails on either side (`Connection failed`), including a named bucket that
+  isn't on the source (`Bucket not found`) or that either side refuses to show
+  (`Bucket check failed`)
 - the config file is missing, has an unsupported extension, doesn't parse, isn't a mapping at the
   top level, or has a section, key or value s3mirror can't use, or an `S3MIRROR_*` variable holds
-  a value it can't use, with a message on standard error
-  such as `Error: Config file not found: config.yaml` or `Error: Invalid config in config.yaml: ...`
+  a value it can't use, each logged as a `Config unusable` error
 - the log file can't be opened, for example because its directory doesn't exist, which prints a
   Python traceback
 
-And it exits 1 part-way through when something unexpected goes wrong, logged as `FATAL ERROR:` with
-a traceback.
+And it exits 1 part-way through when something unexpected goes wrong, logged as `Unexpected error`
+with a traceback.
 
 ## 2
 
-A flag s3mirror doesn't know, a flag missing its value, an empty `--bucket`, or a `--workers` value
-that isn't a whole number of at least 1. It prints usage and the problem to standard error and exits before reading the
-config.
+A flag s3mirror doesn't know, a flag missing its value, an empty `--bucket`, a `--workers` value
+that isn't a whole number of at least 1, or a `--log-format` other than `console`, `json` or
+`classic`. It prints usage and the problem to standard error and exits before reading the config.
 
 ## 130 and 143
 
 Ctrl+C, or `SIGINT` from anything else, exits 130, and `SIGTERM` exits 143, which is 128 plus the
 signal's number, as a shell would report it. Both stop the run the same way. s3mirror stops
 queuing work: if objects are being copied or deleted, it drops the ones still queued for the
-current bucket, logs `Stopping: dropping the queued work and waiting for the transfers already
-running`, and lets those finish, so none is cut off halfway. Then it logs
-`Operation cancelled by user (Ctrl+C)` or `Operation stopped by SIGTERM` and exits without a
-summary. The remaining buckets aren't touched.
+current bucket, logs a `Stopping` warning, and lets those finish, so none is cut off halfway. Then
+the bucket finishes with `result=stopped`, s3mirror logs `Stopped` with the signal's name and a
+`Run finished` line with `result=stopped`, and exits. The remaining buckets aren't touched.
 
 The transfers already running are at most `max_workers` objects, but a large one can take a while.
-A second Ctrl+C or `SIGTERM` stops at once, logging
-`Stopping now, without waiting for the transfers in progress`, with the same exit code.
+A second Ctrl+C or `SIGTERM` stops at once, logging `Stopping now` and nothing after it, with the
+same exit code.
 
 ## Killed by a signal
 
 `SIGKILL`, or a signal s3mirror doesn't handle such as `SIGHUP`, ends it at once, mid-transfer and
-without a summary, and a shell reports 128 plus the signal's number: 137 for `SIGKILL`. That's what
+without a `Run finished` line, and a shell reports 128 plus the signal's number: 137 for `SIGKILL`. That's what
 happens when `docker stop` or systemd runs out of patience after a `SIGTERM`;
 [Container](/s3mirror/guides/container/#stopping-it) has the timeouts.
 

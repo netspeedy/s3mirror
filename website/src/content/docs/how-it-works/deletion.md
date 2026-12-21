@@ -33,15 +33,14 @@ Within each bucket, the deletions run after the copies, once every copy has fini
 if some copies failed, or couldn't be verified against the source. They use the same number of
 workers as the copies, `max_workers`. `--verify` and `--verify-metadata` never delete anything.
 
-At the normal log level a run only reports how many objects it deleted:
+At the normal log level a run only reports how many objects each bucket deleted:
 
 ```text title="Output"
-  Actions: 0 to copy (0.0B), 1 to delete
-  ✓ Deleted 1 objects in 0.0s
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=0 deleted=1 size=0B duration=0s
 ```
 
-`--debug` lists the first five keys it's about to delete and then each key as it goes, and
-`--log-file` always writes those lines to the file, so keep a log of runs that can delete.
+`--debug` lists each key it's about to delete and then each key as it goes, and `--log-file` always
+writes those lines to the file, so keep a log of runs that can delete.
 
 ## Turning it off
 
@@ -77,11 +76,12 @@ sync:
 ```
 
 A bucket whose deletes would remove more than that percentage of the objects at the destination gets
-none of them that run. Its copies still happen, and the run ends with `Status: COMPLETED WITH
-ERRORS` and exits 1, so a scheduled run alerts you:
+none of them that run. Its copies still happen, the bucket finishes as failed and the run exits 1,
+so a scheduled run alerts you:
 
 ```text title="Output"
-  ✗ Not deleting 3 of the 4 objects at the destination: that's over its 25% delete limit. Check the source, and if they should go, run once with --max-delete-percent 100
+2026-12-21T20:06:55Z ERROR bucket     Deletes held back | bucket=backups deletes=3 objects=4 limit=25% hint="if they should go, run once with --max-delete-percent 100"
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=failed bucket=backups objects=1 copied=0 deleted=0 size=0B errors=1 duration=0s
 ```
 
 The run after it holds them back again, until the source has its objects back or you let the deletes
@@ -107,16 +107,15 @@ through a large bucket, and whether the cause is an S3 error, such as a credenti
 retries. A partial listing is never used, because the keys it didn't reach would look as if the
 source no longer had them.
 
-The skipped bucket counts as an error, so the run carries on with the other buckets, ends with
-`Status: COMPLETED WITH ERRORS` and exits 1. This is what it looks like when the source credential
-can't list one bucket:
+The skipped bucket counts as an error, so the run carries on with the other buckets, then finishes
+as failed and exits 1. This is what it looks like when the source credential can't list one bucket:
 
 ```text title="Output"
-  Failed to list objects in app-data on the source: An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied
-  Skipping bucket due to listing failure
+2026-12-21T20:06:55Z ERROR bucket     Listing failed | bucket=app-data side=source listed=0 status_code=403 error="An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied"
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=failed bucket=app-data copied=0 deleted=0 size=0B errors=1 duration=0s
 ```
 
-With `--debug`, a line between those two says how many objects were listed before the failure. A bucket that
+`listed` is how many objects the failed listing got through before it stopped. A bucket that
 keeps failing is skipped on every run until the credential can list it, so grant `s3:ListBucket` on
 it, or add it to `exclude_buckets` if it shouldn't be mirrored.
 

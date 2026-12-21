@@ -56,9 +56,9 @@ destination:
 
 `verify_ssl: false` turns the check off for that endpoint, so s3mirror accepts any certificate,
 including one presented by something in the middle. Use it only when you can't get the CA bundle,
-and only on a network you trust. Each run then logs
-`⚠ TLS certificate verification is off for the source` (or `destination`) once, after the banner,
-in place of the warning `urllib3` would otherwise print for every request.
+and only on a network you trust. Each run then logs the warning
+`TLS verification off | side=source` (or `destination`) once, after its start-up block, in place
+of the warning `urllib3` would otherwise print for every request.
 
 :::caution[The default was `false` up to 1.0.4]
 Up to and including 1.0.4, `verify_ssl` defaulted to `false`. A config that leaves it out and
@@ -98,4 +98,4 @@ shown in full, since they aren't credentials and seeing one means the key was ne
 4. Try new endpoints and credential changes against a non-production bucket first.
 5. For scheduled runs, use `--log-file` and alert on a non-zero exit code.
 6. After a run that matters, such as the last one before moving to a new store, run `--verify`,
-   or `--verify-metadata`, and check its verdict is `MATCH`.
+   or `--verify-metadata`, and check it finishes with `result=success`.

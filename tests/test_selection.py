@@ -5,6 +5,8 @@
 
 import pytest
 
+from tests.conftest import logged, run_started
+
 OBJECTS = {"exports/2026-11-01.csv": b"export 1"}
 AWS_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
 AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -31,8 +33,8 @@ def test_named_buckets_never_list_buckets(source, destination, config, run, faul
     code, output = run(config, "--bucket", "app-data")
 
     assert code == 0, output
-    assert "Source connected successfully (1 named buckets found)" in output
-    assert "Destination connected successfully (0 of 1 named buckets there)" in output
+    assert logged(output, "Source connected", named="1")
+    assert logged(output, "Destination connected", named="1", present="0")
     assert destination.objects("app-data") == OBJECTS
 
 
@@ -45,8 +47,8 @@ def test_a_named_bucket_missing_on_the_source_stops_the_run(
     code, output = run(config, "--bucket", "app-data", "--bucket", "app-dta")
 
     assert code == 1, output
-    assert "✗ Source bucket not found: app-dta" in output
-    assert "Connection verification failed - aborting" in output
+    assert logged(output, "Bucket not found", side="source", bucket="app-dta")
+    assert logged(output, "Run finished", result="failed", buckets="0")
     assert not destination.buckets()
 
 
@@ -60,7 +62,7 @@ def test_a_named_bucket_the_destination_wont_show_stops_the_run(
     code, output = run(config, "--bucket", "app-data")
 
     assert code == 1, output
-    assert "✗ Destination bucket app-data can't be checked" in output
+    assert logged(output, "Bucket check failed", side="destination", bucket="app-data")
     assert not destination.buckets()
 
 
@@ -93,7 +95,7 @@ def test_endpoints_and_keys_come_from_the_environment(
 
     assert code == 0, output
     assert destination.objects("app-data") == OBJECTS
-    assert "Source access key: AKIA...MPLE" in output
+    assert logged(output, "Settings", source_key="AKIA...MPLE")
     assert AWS_KEY_ID not in output
     assert AWS_SECRET not in output
 
@@ -145,5 +147,5 @@ def test_a_bad_environment_value_is_a_config_error(
 
     assert code == 1, output
     assert problem in output
-    assert "S3 BUCKET MIRROR" not in output
+    assert not run_started(output)
     assert not destination.buckets()

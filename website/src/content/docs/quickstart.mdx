@@ -95,61 +95,29 @@ matching export, an older copy of `config/settings.json` and a stray `exports/ol
 doesn't have `media-assets` at all:
 
 ```text title="Output"
-======================================================================
-S3 BUCKET MIRROR
-Session started: 2026-11-05 08:10:53
-======================================================================
-✓ Source connected successfully (2 buckets)
-✓ Destination connected successfully (1 buckets)
-
-Starting synchronization of 2 bucket(s)
-Performance: 20 workers, 8.0MB multipart threshold
-
-======================================================================
-[1/2]: app-data
-======================================================================
-  Source: 4 objects
-  Destination: 3 objects
-  Actions: 3 to copy (100.8KB), 0 to delete
-  ✓ Copied 3 objects in 0.0s (39.8MB/s)
-  ✓ Bucket completed in 0.0s
-
-======================================================================
-[2/2]: media-assets
-======================================================================
-  ✓ Created bucket: media-assets
-  Source: 2 objects
-  Destination: 0 objects
-  Actions: 2 to copy (742.2KB), 0 to delete
-  ✓ Copied 2 objects in 0.0s (40.3MB/s)
-  ✓ Bucket completed in 0.0s
-
-======================================================================
-FINAL SUMMARY
-======================================================================
-Started:  2026-11-05 08:10:53
-Finished: 2026-11-05 08:10:53
-Duration: 0.0s (0s)
-
-Buckets:
-  - Processed: 2
-  - Created:   1
-
-Objects:
-  - Copied:    5
-  - Deleted:   0
-
-Data transferred: 843.0KB
-Average throughput: 36.6MB/s
-
-✓ Status: COMPLETED SUCCESSFULLY
-======================================================================
+2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
+2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
+2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
+2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
+2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
+2026-12-21T20:06:55Z INFO  sync         Workers:      20
+2026-12-21T20:06:55Z INFO  sync         Delete limit: deletes off
+2026-12-21T20:06:55Z INFO  sync         Compare:      etag
+2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+2026-12-21T20:06:55Z INFO  sync       Source connected | buckets=2
+2026-12-21T20:06:55Z INFO  sync       Destination connected | buckets=1
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
+2026-12-21T20:06:55Z INFO  bucket     Bucket created | bucket=media-assets region=us-east-1
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=media-assets objects=2 copied=2 deleted=0 size=742.4KiB duration=0s
+2026-12-21T20:06:55Z INFO  sync       Run finished | result=success buckets=2 failed=0 copied=5 deleted=0 size=843.2KiB duration=0s
 ```
 
 The two new exports and the changed `settings.json` were copied, the matching export was skipped,
 and `media-assets` was created and filled. The stray `old-report.csv` is still there, because
-`--no-delete` was set. These runs were made against an in-process stand-in for the two endpoints,
-which is why the transfers are so quick; the output is otherwise exactly what s3mirror prints.
+`--no-delete` was set. These runs were made against two local stand-ins for the endpoints, which is
+why the start-up block names `127.0.0.1` and the transfers take no time; the output is otherwise
+exactly what s3mirror prints. Each bucket gets one `Bucket finished` line, and the run ends with
+`Run finished`, whose `result` matches the exit code.
 
 Add `--debug` to see each decision, such as which objects counted as new and which as changed.
 [Logging](/s3mirror/reference/logging/) shows what that looks like.
@@ -164,15 +132,8 @@ s3mirror --config config.yaml
 
 This time nothing needs copying, and the object that exists only at the destination goes:
 
-```text title="Output, the app-data section"
-======================================================================
-[1/2]: app-data
-======================================================================
-  Source: 4 objects
-  Destination: 5 objects
-  Actions: 0 to copy (0.0B), 1 to delete
-  ✓ Deleted 1 objects in 0.0s
-  ✓ Bucket completed in 0.0s
+```text title="Output, the app-data line"
+2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=0 deleted=1 size=0B duration=0s
 ```
 
 At the normal log level s3mirror only reports how many objects it deleted. Run with `--debug` or

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tests.conftest import endpoint_config
+from tests.conftest import endpoint_config, logged
 
 MIB = 1024**2
 
@@ -48,7 +48,7 @@ def test_copies_keep_the_source_etag_and_metadata(source, destination, config, r
     assert destination.objects("backups") == source.objects("backups")
     for key in ("state.json", "empty", "chunks/ab/ab12"):
         assert head_metadata(destination, "backups", key) == METADATA
-    assert "not verified" not in output
+    assert not logged(output, "Copy not verified")
 
 
 def test_copies_to_an_https_destination_keep_the_etag(source, tls_source, run):
@@ -106,8 +106,8 @@ def test_a_copy_whose_part_size_cant_be_worked_out_is_kept_and_reported(
     assert code == 0, output
     assert destination.objects("media") == source.objects("media")
     assert destination.etags("media") != source.etags("media")
-    assert "film.mov: copied, but its part sizes couldn't be worked out" in output
-    assert "1 of them not verified against the source" in output
+    assert logged(output, "Copy not verified", key="film.mov", level="WARN")
+    assert logged(output, "Run finished", result="success", unverified="1")
 
 
 def test_metadata_is_kept_with_checksums_off(source, destination, config, run):
@@ -132,7 +132,7 @@ def test_a_failed_upload_is_retried_from_the_source(
     code, output = run(config)
 
     assert code == 0, output
-    assert "Retrying" in output
+    assert logged(output, "Copy retry", key="state.json", attempt="2", level="WARN")
     assert destination.objects("media") == source.objects("media")
     assert destination.etags("media") == source.etags("media")
 
@@ -153,7 +153,7 @@ def test_a_small_object_is_sent_again_without_reading_the_source_again(
     code, output = run(config)
 
     assert code == 0, output
-    assert "Retrying" not in output
+    assert not logged(output, "Copy retry")
     assert len(reads) == 1
     assert destination.objects("media") == source.objects("media")
     assert destination.etags("media") == source.etags("media")
@@ -173,7 +173,7 @@ def test_a_failed_part_is_sent_again_without_starting_the_object_again(
     code, output = run(config)
 
     assert code == 0, output
-    assert "Retrying part 2 of film.mov" in output
+    assert logged(output, "Part retry", key="film.mov", part="2")
     assert len(started) == 1
     assert destination.objects("media") == source.objects("media")
     assert destination.etags("media") == source.etags("media")
@@ -195,6 +195,6 @@ def test_a_destination_that_doesnt_keep_the_etag_fails_the_copy(
     code, output = run(config)
 
     assert code == 1, output
-    assert "Failed to copy logo.svg: the destination's ETag is 0000" in output
-    assert "set sync.verify_checksums to false" in output
-    assert "Status: COMPLETED WITH ERRORS" in output
+    failed = logged(output, "Copy failed", key="logo.svg", level="ERROR")
+    assert failed and failed[0]["error"].startswith("the destination's ETag is 0000")
+    assert "sync.verify_checksums to false" in failed[0]["hint"]

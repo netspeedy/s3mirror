@@ -24,8 +24,8 @@ run it again without cleaning anything up.
 2. **Bucket discovery.** It lists the source's buckets again, or takes the named ones, and drops
    any in `exclude_buckets`. The rest are handled one at a time, in the order the source returned
    them, which on most providers is alphabetical, or the order you named them. If nothing is left,
-   it logs `No buckets found to sync` and goes straight to the summary. If this second
-   `ListBuckets` call fails, that's counted as an error and it goes straight to the summary too.
+   it logs `No buckets to mirror` and goes straight to its `Run finished` line. If this second
+   `ListBuckets` call fails, that's counted as an error and it goes straight there too.
 
 3. **Destination bucket.** For each bucket it calls `HeadBucket` at the destination. Only a 404,
    meaning the bucket doesn't exist, leads to a `CreateBucket` with the same name, in the
@@ -97,9 +97,9 @@ The error count, and so the exit code, covers objects that failed to copy, inclu
 failed its checks three times, objects that failed to delete, destination buckets that couldn't be
 checked or created, buckets whose objects couldn't be listed on either side, and a failed listing
 of the source's buckets. A bucket that couldn't be checked, created or listed is skipped, so a run
-that reports `COMPLETED SUCCESSFULLY` and exits 0 mirrored every bucket it found. A copy that
-couldn't be verified against the source isn't an error: it's counted in the summary and named in
-a warning. [Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a failed
+that finishes with `result=success` and exits 0 mirrored every bucket it found. A copy that
+couldn't be verified against the source isn't an error: it's counted as `unverified` in the
+`Bucket finished` and `Run finished` lines and named in a warning. [Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a failed
 listing never leads to deletions.
 
 ## Read on
