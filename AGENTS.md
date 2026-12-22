@@ -156,7 +156,10 @@
   commits or opens pull requests as netspeedybot by hand. The one exception is
   the format commit on `main`, which Auto-format makes through GitHub's API
   with `GITHUB_TOKEN`, so it's `github-actions[bot]`'s. Workflows never
-  `git push` a commit to `main`; they go through `github-commit.sh`.
+  `git push` a commit to `main` or to the tap; they go through
+  `github-commit.sh`. Publish Homebrew Formula takes it from the workflow's own
+  commit and runs it in its clone of `netspeedy/homebrew-tap` with `GH_REPO`
+  set to the tap.
 - Pull requests are squash-merged only. Merge commits and rebase merges are
   off in the repository settings, because both keep each commit's own author,
   which would let a commit naming Dependabot reach `main`.
