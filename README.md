@@ -86,15 +86,7 @@ This run was against two local test endpoints. The destination already had
 stray `exports/old-report.csv`:
 
 ```text
-2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
-2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
-2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
-2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
-2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
-2026-12-21T20:06:55Z INFO  sync         Workers:      20
-2026-12-21T20:06:55Z INFO  sync         Delete limit: deletes off
-2026-12-21T20:06:55Z INFO  sync         Compare:      etag
-2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+2026-12-21T20:06:55Z INFO  sync       Run started | version=1.4.1 build=1.4.1 source=http://127.0.0.1:9000 destination=http://127.0.0.1:9001 buckets="all on the source" workers=20 delete_limit="deletes off" compare=etag verify=checksums
 2026-12-21T20:06:55Z INFO  sync       Source connected | buckets=2
 2026-12-21T20:06:55Z INFO  sync       Destination connected | buckets=1
 2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
@@ -278,8 +270,8 @@ For cron or a systemd timer, log to a file and keep the console quiet:
 s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror.log --quiet
 ```
 
-s3mirror appends to the log file and starts each run with its start-up block, so you
-can tail it or rotate it with the usual tools. It exits `0` when the run finishes
+s3mirror appends to the log file and starts each run with a `Run started` line, so
+you can tail it or rotate it with the usual tools. It exits `0` when the run finishes
 without errors and `1` when anything went wrong, including a bad config or an
 endpoint it can't reach. A bad flag or flag value exits `2` before anything runs.
 Ctrl+C exits `130`, and `SIGTERM` (from `kill`, `systemctl stop` or `docker stop`)

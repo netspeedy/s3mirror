@@ -16,7 +16,7 @@ s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log -
 
 With `--quiet`, the console only gets error lines, and the file gets everything at debug level,
 including each key copied and deleted, in the same format as the console. The file is opened in
-append mode and each run starts with its start-up block, so one file can hold many runs. The
+append mode and each run starts with a `Run started` line, so one file can hold many runs. The
 directory has to exist and be writable: if it isn't, s3mirror stops with a Python traceback and exit
 code 1 before connecting to anything.
 

@@ -90,7 +90,7 @@ const tabs = [
     lines: [
       ...commandLines(run),
       "",
-      span("cm", "# after the start-up block, a line per bucket:"),
+      span("cm", "# after the Run started line, a line per bucket:"),
       ...buckets.split("\n").map(output),
       "",
       span("cm", "# and one for the run"),

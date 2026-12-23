@@ -11,7 +11,7 @@ depends on the flags; the file always gets everything.
 
 | Flags | Console shows |
 | --- | --- |
-| none | Info and above: the start-up block, the connection checks, a line per bucket and the run's result |
+| none | Info and above: the `Run started` line, the connection checks, a line per bucket and the run's result |
 | `--debug` | Everything, debug included |
 | `--quiet` | Errors only |
 | `--quiet --debug` | Errors only |
@@ -39,45 +39,38 @@ numbers. A record that runs over several lines, such as a traceback, has the pre
 
 | Component | Lines |
 | --- | --- |
-| `sync` | A mirror run as a whole: its start-up block, the connection checks, signals and its result |
+| `sync` | A mirror run as a whole: how it started, the connection checks, signals and its result |
 | `verify` | The same for a `--verify` run, and the differences it finds |
 | `bucket` | Each bucket: creating it, listing it, held-back deletes and the line it finishes with |
 | `copy` | Each object copied, retried, or copied without being verified |
 | `delete` | Each object deleted, or that couldn't be |
 | `s3` | Warnings from botocore and urllib3 themselves |
 
-## The start-up block
+## The `Run started` line
 
-A run starts with what started, then the settings it runs with:
+A run starts with one line giving its version and the settings it runs with:
 
 ```text title="Output"
-2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
-2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
-2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
-2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
-2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
-2026-12-21T20:06:55Z INFO  sync         Workers:      20
-2026-12-21T20:06:55Z INFO  sync         Delete limit: 25%
-2026-12-21T20:06:55Z INFO  sync         Compare:      etag
-2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+2026-12-21T20:06:55Z INFO  sync       Run started | version=1.4.1 build=1.4.1 source=http://127.0.0.1:9000 destination=http://127.0.0.1:9001 buckets="all on the source" workers=20 delete_limit=25% compare=etag verify=checksums
 ```
 
-`Buckets` is how many buckets you named with `--bucket` or `include_buckets`, less any you
-excluded, or `all on the source`. `Delete limit` is `max_delete_percent`, with any per-bucket limits
-in brackets after it, `none` when there's no limit, or `deletes off` with `--no-delete` or
-`delete_extraneous: false`. `Verify` is `checksums` when each copy is checked against the source's
-ETag and `off` with `verify_checksums: false`. A `--verify` run says `verify started` instead,
-leaves out the delete limit and `Compare`, and its `Verify` says what it compares, such as
-`keys, sizes and ETags`.
+`version` and `build` both name the release. `buckets` is how many buckets you named with
+`--bucket` or `include_buckets`, less any you excluded, or `all on the source`. `delete_limit` is
+`max_delete_percent`, with any per-bucket limits in brackets after it, `none` when there's no limit,
+or `deletes off` with `--no-delete` or `delete_extraneous: false`. `verify` is `checksums` when each
+copy is checked against the source's ETag and `off` with `verify_checksums: false`. A `--verify`
+run logs the line under the `verify` component, leaves out `delete_limit` and `compare`, and its
+`verify` says what it compares, such as `keys, sizes and ETags`.
 
 ## What each line means
 
-Every bucket ends with one `Bucket finished` line, and every run that got as far as its start-up
-block ends with one `Run finished` line, both at info whatever happened. When something failed, an
+Every bucket ends with one `Bucket finished` line, and every run that got as far as its
+`Run started` line ends with one `Run finished` line, both at info whatever happened. When something failed, an
 error line saying what comes first.
 
 | Level | Event | Fields |
 | --- | --- | --- |
+| Info | `Run started` | `version`, `build` and the run's settings, as above |
 | Info | `Source connected`, `Destination connected` | `buckets` on that side, or with named buckets, `named` and, on the destination, `present` |
 | Info | `Buckets excluded` | `count` and `names` of the source's buckets that `exclude_buckets` left out |
 | Info | `Bucket created` | `bucket`, and the `region` it was created in |
@@ -140,11 +133,10 @@ A size difference gives both sizes in bytes, since two sizes a few bytes apart l
 
 `--log-format json`, or `S3MIRROR_LOG_FORMAT=json` in the environment, writes the same lines as one
 JSON object each, for a log collector. The keys are always `time`, `level`, `component` and `msg`
-first, then the fields, with numbers kept as numbers. The start-up block is one object holding every
-setting, and a traceback is in a `traceback` key.
+first, then the fields, with numbers kept as numbers, and a traceback is in a `traceback` key.
 
 ```text title="Output"
-{"time":"2026-12-21T20:06:55Z","level":"INFO","component":"sync","msg":"s3mirror 1.4.0 mirror started","build":"1.4.0","source":"http://127.0.0.1:9000","destination":"http://127.0.0.1:9001","buckets":"all on the source","workers":20,"delete_limit":"deletes off","compare":"etag","verify":"checksums"}
+{"time":"2026-12-21T20:06:55Z","level":"INFO","component":"sync","msg":"Run started","version":"1.4.1","build":"1.4.1","source":"http://127.0.0.1:9000","destination":"http://127.0.0.1:9001","buckets":"all on the source","workers":20,"delete_limit":"deletes off","compare":"etag","verify":"checksums"}
 {"time":"2026-12-21T20:06:55Z","level":"INFO","component":"bucket","msg":"Bucket finished","result":"success","bucket":"app-data","objects":4,"copied":3,"deleted":0,"size":"100.8KiB","duration":"0s"}
 ```
 
