@@ -102,8 +102,8 @@ Mount a directory for the log and pass `--log-file` inside it:
 The image runs as an unprivileged `s3mirror` user created at build time, with no fixed UID, so it
 usually can't write to a host directory owned by someone else. `--user` runs it as your own UID and
 GID instead, which can write wherever you can; the script and its packages are readable by any
-user. If the log can't be opened, s3mirror stops with a traceback and exit code 1 before connecting
-to anything.
+user. If the log can't be opened, s3mirror logs a `Log file unusable` error and exits 1 before
+connecting to anything.
 
 The config only has to be readable by the user the container runs as. With `--user`, a config that's
 `chmod 600` and owned by you works.

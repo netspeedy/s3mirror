@@ -80,7 +80,7 @@ none of them that run. Its copies still happen, the bucket finishes as failed an
 so a scheduled run alerts you:
 
 ```text title="Output"
-2026-12-21T20:06:55Z ERROR bucket     Deletes held back | bucket=backups deletes=3 objects=4 limit=25% hint="if they should go, run once with --max-delete-percent 100"
+2026-12-21T20:06:55Z ERROR bucket     Deletes held back | bucket=backups deletes=3 objects=4 limit=25% error="over the delete limit" hint="if they should go, run once with --max-delete-percent 100"
 2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=failed bucket=backups objects=1 copied=0 deleted=0 size=0B errors=1 duration=0s
 ```
 
