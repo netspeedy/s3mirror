@@ -38,7 +38,8 @@ jobs:
           github.event.workflow_run.actor.login == 'dependabot[bot]' ||
           github.event.workflow_run.actor.login == 'dependabot' ||
           github.event.workflow_run.actor.login == 'app/dependabot' ||
-          github.event.workflow_run.actor.login == 'netspeedybot'
+          github.event.workflow_run.actor.login == 'netspeedybot' ||
+          github.event.workflow_run.actor.login == 'netspeedy[bot]'
         )
       )
     runs-on: ubuntu-latest
