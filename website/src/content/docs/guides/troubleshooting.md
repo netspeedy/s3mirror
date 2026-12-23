@@ -134,8 +134,8 @@ objects can be restored by removing their delete markers.
 
 ## The output is too noisy for cron
 
-Use `--log-file`, which sends the full log to a file and leaves only error lines on the console, or
-`--quiet` for the same console without a file.
+Use `--quiet`, which leaves only error lines on the console, with `--log-file` if you want the full
+log in a file.
 
 ## A run fails with `Unexpected error`
 

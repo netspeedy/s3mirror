@@ -2111,8 +2111,6 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
 def console_level_for(args: argparse.Namespace) -> int:
     """The lowest level the console shows for these flags."""
-    if args.log_file and not args.debug:
-        return logging.ERROR
     if args.quiet:
         return logging.ERROR
     if args.debug:
@@ -2140,7 +2138,10 @@ def setup_logging(args: argparse.Namespace, verify: bool) -> str:
         classic.propagate = False
         classic.setLevel(logging.DEBUG)
         console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setLevel(console_level)
+        # Before the shared format, a log file kept the console to errors.
+        console_handler.setLevel(
+            logging.ERROR if args.log_file and not args.debug else console_level
+        )
         if args.debug:
             console_format = ColoredFormatter("[%(levelname)s] %(message)s")
         else:
@@ -2531,7 +2532,7 @@ Examples:
   %(prog)s --config /etc/s3mirror.yaml --quiet
 
   # Log to file (only errors on the console, everything in the file)
-  %(prog)s --config /etc/s3mirror.yaml --log-file /var/log/s3mirror.log
+  %(prog)s --config /etc/s3mirror.yaml --quiet --log-file /var/log/s3mirror.log
 
   # Log to file with debug console output too
   %(prog)s --config /etc/s3mirror.yaml --debug --log-file /var/log/s3mirror.log
@@ -2564,7 +2565,7 @@ Examples:
         "-l",
         "--log-file",
         metavar="FILE",
-        help="Log to file (console shows only errors unless --debug specified)",
+        help="Log to file as well, debug included",
     )
     parser.add_argument(
         "--log-format",
