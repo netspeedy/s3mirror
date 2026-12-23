@@ -1783,6 +1783,7 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                 deletes=len(to_delete),
                 objects=len(dest_objects),
                 limit=f"{limit}%",
+                error="over the delete limit",
                 hint="if they should go, run once with --max-delete-percent 100",
             )
         )
@@ -2185,7 +2186,16 @@ def open_log_file(args: argparse.Namespace, chosen: str) -> None:
     """With --log-file, append every line, debug included, to the file as well."""
     if not args.log_file:
         return
-    file_handler = logging.FileHandler(args.log_file, mode="a")
+    try:
+        file_handler = logging.FileHandler(args.log_file, mode="a")
+    except OSError as err:
+        # The classic output keeps the traceback it printed before 1.4.0.
+        if chosen == "classic":
+            raise
+        log.error(
+            event("Log file unusable", path=args.log_file, error=err.strerror or err)
+        )
+        sys.exit(1)
     file_handler.setLevel(logging.DEBUG)
     if chosen != "classic":
         file_handler.setFormatter(LogFormat(json_lines=chosen == "json"))

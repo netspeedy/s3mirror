@@ -86,12 +86,13 @@ error line saying what comes first.
 | Warning | `Object differs` | With `--verify`, the first five keys of each kind of `difference`: `missing`, `extra`, `size`, `etag` or `metadata`. The rest are debug lines |
 | Warning | `Stopping`, `Stopping now` | The `signal` that's stopping the run |
 | Error | `Config unusable` | The config `file` and one `error` per problem |
+| Error | `Log file unusable` | The `path` given to `--log-file` and the `error` opening it |
 | Error | `Connection failed` | The `side`, its `status_code` if it answered, and the `error` |
 | Error | `Bucket not found`, `Bucket check failed` | A named bucket the source doesn't have, or a `HeadBucket` that answered neither yes nor a clean 404 |
 | Error | `Listing buckets failed`, `Listing failed` | A bucket list, or one bucket's object listing on one `side`, that didn't finish |
 | Error | `Bucket create failed` | |
 | Error | `Copy failed`, `Delete failed` | The object's `key` and the `error`. A failed copy has a `hint` when the store's ETags may not be MD5s |
-| Error | `Deletes held back` | The `deletes` over the `limit`, out of the `objects` at the destination |
+| Error | `Deletes held back` | The `deletes` over the `limit`, out of the `objects` at the destination, and the `error` |
 | Error | `Metadata read failed` | With `--verify-metadata` |
 | Error | `Bucket missing` | With `--verify`, a bucket the destination doesn't have |
 | Error | `Bucket differs` | With `--verify`, the bucket's count of each kind of difference |
@@ -170,6 +171,7 @@ runs.
 `--log-format classic` prints what s3mirror printed before 1.4.0, when it was the default: a banner,
 a section for each bucket with `✓`, `⚠` and `✗` marks, and a summary at the end, all on standard
 output. With it, `--debug` puts the level before each line, the log file has its own timestamped
-lines, `--log-file` without `--debug` keeps the console to errors, and config errors go to standard
-error before the run starts. Use it if you read runs at a terminal and prefer that layout; anything
-that reads the output should use the default or JSON.
+lines, `--log-file` without `--debug` keeps the console to errors, config errors go to standard
+error before the run starts, and a log file it can't open stops it with a Python traceback. Use it if
+you read runs at a terminal and prefer that layout; anything that reads the output should use the
+default or JSON.

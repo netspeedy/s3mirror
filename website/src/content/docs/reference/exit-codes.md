@@ -53,8 +53,8 @@ It also exits 1, without changing anything, when:
 - the config file is missing, has an unsupported extension, doesn't parse, isn't a mapping at the
   top level, or has a section, key or value s3mirror can't use, or an `S3MIRROR_*` variable holds
   a value it can't use, each logged as a `Config unusable` error
-- the log file can't be opened, for example because its directory doesn't exist, which prints a
-  Python traceback
+- the log file can't be opened, for example because its directory doesn't exist, logged as a
+  `Log file unusable` error
 
 And it exits 1 part-way through when something unexpected goes wrong, logged as `Unexpected error`
 with a traceback.

@@ -66,6 +66,20 @@ def test_console_lines_carry_the_time_level_and_component(
     assert sorted(shown) == sorted(out.splitlines() + err.splitlines())
 
 
+def test_a_log_file_that_cannot_be_opened_is_one_error_line(
+    config, run_streams, tmp_path
+):
+    """A log file s3mirror can't open stops the run with one line in the format on
+    standard error, not a traceback."""
+    path = str(tmp_path / "missing" / "s3mirror.log")
+
+    code, out, err = run_streams(config, "--log-file", path)
+
+    assert code == 1 and not out
+    assert len(err.splitlines()) == 1 and PREFIX.match(err), err
+    assert logged(err, "Log file unusable", path=path)
+
+
 def test_every_line_of_a_traceback_carries_the_prefix(
     source, config, run_streams, monkeypatch
 ):
