@@ -38,7 +38,7 @@ def test_console_lines_carry_the_time_level_and_component(
     source, destination, config, run_streams, tmp_path
 ):
     """Info goes to standard output and warnings and errors to standard error, every
-    line with its UTC time, level and component, and the start-up block first. The
+    line with its UTC time, level and component, and the Run started line first. The
     log file gets the same lines and the debug ones, and takes nothing off the
     console."""
     log_file = tmp_path / "s3mirror.log"
@@ -50,9 +50,9 @@ def test_console_lines_carry_the_time_level_and_component(
     for line in out.splitlines() + err.splitlines():
         assert PREFIX.match(line) and COMPONENT.match(line[27:]), line
     assert levels(out) == {"INFO"} and levels(err) == {"WARN", "ERROR"}
-    headline = out.splitlines()[0]
-    assert re.fullmatch(r"\S+ INFO  sync       s3mirror \S+ mirror started", headline)
-    assert re.search(r"^\S+ INFO  sync         Build: +\S+$", out, re.M), out
+    started = logged(out.splitlines()[0], "Run started")
+    assert started and started[0]["component"] == "sync", out
+    assert started[0]["version"] == started[0]["build"] == s3mirror.__version__
     warned = r"^\S+ WARN  sync       TLS verification off \| side=source$"
     assert re.search(warned, err, re.M), err
     assert re.search(
@@ -92,9 +92,8 @@ def test_every_line_of_a_traceback_carries_the_prefix(
 def test_json_lines_carry_the_same_events(
     source, destination, config, run_streams, monkeypatch
 ):
-    """S3MIRROR_LOG_FORMAT=json gives one object a line, with numbers kept as numbers
-    and the start-up block as one object; an unknown format is warned about once and
-    logs as console."""
+    """S3MIRROR_LOG_FORMAT=json gives one object a line, with numbers kept as numbers;
+    an unknown format is warned about once and logs as console."""
     held_deletes(source, destination, config)
     monkeypatch.setenv("S3MIRROR_LOG_FORMAT", "json")
 
@@ -106,8 +105,8 @@ def test_json_lines_carry_the_same_events(
         list(record)[:4] == ["time", "level", "component", "msg"] for record in records
     )
     first = records[0]
-    assert re.fullmatch(r"s3mirror \S+ mirror started", first["msg"])
-    assert first["build"] == s3mirror.__version__ and first["workers"] == 20
+    assert first["msg"] == "Run started" and first["workers"] == 20
+    assert first["version"] == first["build"] == s3mirror.__version__
     held = next(record for record in records if record["msg"] == "Deletes held back")
     assert held["level"] == "ERROR" and held["deletes"] == 3
     assert {json.loads(line)["level"] for line in err.splitlines()} == {"WARN", "ERROR"}
@@ -142,7 +141,7 @@ def test_the_journal_gets_priorities_instead_of_the_time(
         )
 
     lines = journal.read_text(encoding="utf-8").splitlines()
-    assert lines[0].startswith("<6>INFO  sync       s3mirror "), lines
+    assert lines[0].startswith("<6>INFO  sync       Run started | version="), lines
     assert all(
         re.match(r"<[3467]>(DEBUG|INFO |WARN |ERROR) \S", line) for line in lines
     )

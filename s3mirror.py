@@ -163,7 +163,7 @@ def event(what: str, body: str = "", **fields) -> Event:
 
 
 def startup(headline: str, **settings) -> Event:
-    """A run's first lines: what started, then its settings."""
+    """A long-running command's first lines: what started, then its settings."""
     return Event(headline, settings, block=True)
 
 
@@ -2645,7 +2645,7 @@ def apply_flags(config: dict, args: argparse.Namespace) -> dict:
 
 
 def delete_limit(sync: dict) -> str:
-    """The delete limit as the start-up block shows it, with any per-bucket limits."""
+    """The delete limit as the Run started line gives it, with any per-bucket limits."""
     if not sync["delete_extraneous"]:
         return "deletes off"
 
@@ -2665,7 +2665,7 @@ def delete_limit(sync: dict) -> str:
 
 
 def run_settings(config: dict, verify: bool, check_metadata: bool) -> dict:
-    """The settings a run's start-up block shows, after its build."""
+    """The settings a run's Run started line gives, after its build."""
     sync = config["sync"]
     excluded = set(sync["exclude_buckets"])
     named = [b for b in dict.fromkeys(sync["include_buckets"]) if b not in excluded]
@@ -2727,8 +2727,9 @@ def main():
     classic.info("Session started: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     classic.info("=" * 70)
     log.info(
-        startup(
-            f"s3mirror {__version__} {'verify' if verify else 'mirror'} started",
+        event(
+            "Run started",
+            version=__version__,
             **run_settings(config, verify, args.verify_metadata),
         )
     )

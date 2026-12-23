@@ -57,7 +57,7 @@ destination:
 `verify_ssl: false` turns the check off for that endpoint, so s3mirror accepts any certificate,
 including one presented by something in the middle. Use it only when you can't get the CA bundle,
 and only on a network you trust. Each run then logs the warning
-`TLS verification off | side=source` (or `destination`) once, after its start-up block, in place
+`TLS verification off | side=source` (or `destination`) once, after its `Run started` line, in place
 of the warning `urllib3` would otherwise print for every request.
 
 :::caution[The default was `false` up to 1.0.4]

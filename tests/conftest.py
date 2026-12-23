@@ -352,8 +352,8 @@ def logged(output: str, what: str, **fields: str) -> list:
 
 
 def run_started(output: str) -> bool:
-    """Whether the run got as far as its start-up block."""
-    return bool(re.search(r" s3mirror \S+ (mirror|verify) started$", output, re.M))
+    """Whether the run got as far as its Run started line."""
+    return bool(logged(output, "Run started"))
 
 
 def _error(code: str, status: int):
