@@ -133,9 +133,19 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      - name: Mint the App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3yFK9Ms8wy1XPh
+          private-key: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
+          owner: netspeedy
+          repositories: homebrew-tap
+          permission-contents: write
+
       - name: Update formula and publish to tap
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN || github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           version="${{ steps.formula.outputs.version }}"
           archive_url="${{ steps.formula.outputs.archive_url }}"
@@ -155,8 +165,8 @@ jobs:
             s/sha256 "[^"]+"/sha256 "$ENV{ARCHIVE_SHA256}"/;
           ' Formula/s3mirror.rb
 
-          git config user.name "netspeedybot"
-          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git config user.name "netspeedy[bot]"
+          git config user.email "372500979+netspeedy[bot]@users.noreply.github.com"
           git add Formula/s3mirror.rb
           git diff --cached --quiet && echo "No formula changes" && exit 0
           git commit -m "chore: update s3mirror formula for v${version}"
