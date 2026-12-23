@@ -15,7 +15,7 @@ depends on the flags; the file always gets everything.
 | `--debug` | Everything, debug included |
 | `--quiet` | Errors only |
 | `--quiet --debug` | Errors only |
-| `--log-file` | Errors only |
+| `--log-file` | Info and above, as with no flags |
 | `--log-file --debug` | Everything |
 | `--log-file --quiet` | Errors only |
 
@@ -178,5 +178,6 @@ runs.
 `--log-format classic` prints what s3mirror printed before 1.4.0, when it was the default: a banner,
 a section for each bucket with `✓`, `⚠` and `✗` marks, and a summary at the end, all on standard
 output. With it, `--debug` puts the level before each line, the log file has its own timestamped
-lines, and config errors go to standard error before the run starts. Use it if you read runs at a
-terminal and prefer that layout; anything that reads the output should use the default or JSON.
+lines, `--log-file` without `--debug` keeps the console to errors, and config errors go to standard
+error before the run starts. Use it if you read runs at a terminal and prefer that layout; anything
+that reads the output should use the default or JSON.

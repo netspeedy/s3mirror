@@ -11,17 +11,17 @@ state between runs, so a missed or interrupted run is simply caught up by the ne
 For a scheduled run, write the full log to a file and keep the console for errors:
 
 ```bash
-s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log
+s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log --quiet
 ```
 
-With `--log-file` and without `--debug`, the console only gets error lines, and the file gets
-everything at debug level, including each key copied and deleted, in the same format as the
-console. The file is opened in append mode and each run starts with its start-up block, so one file
-can hold many runs. The directory has to exist and be writable: if it isn't, s3mirror stops with a Python
-traceback and exit code 1 before connecting to anything.
+With `--quiet`, the console only gets error lines, and the file gets everything at debug level,
+including each key copied and deleted, in the same format as the console. The file is opened in
+append mode and each run starts with its start-up block, so one file can hold many runs. The
+directory has to exist and be writable: if it isn't, s3mirror stops with a Python traceback and exit
+code 1 before connecting to anything.
 
-`--quiet` gives the same errors-only console without a log file. Adding `--quiet` to the command
-above changes nothing.
+`--log-file` doesn't change what the console shows, so without `--quiet` the console gets the usual
+info lines as well.
 
 ## cron
 
@@ -29,7 +29,7 @@ Cron runs with a minimal `PATH`, so use the full path to the command. `command -
 it; for a Homebrew install it's under `$(brew --prefix)/bin`.
 
 ```bash title="crontab"
-30 2 * * * flock -n /run/lock/s3mirror.lock /usr/local/bin/s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log
+30 2 * * * flock -n /run/lock/s3mirror.lock /usr/local/bin/s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror/s3mirror.log --quiet
 ```
 
 s3mirror doesn't stop two runs overlapping, and two runs on the same buckets would copy the same
@@ -37,7 +37,7 @@ objects twice and compete for the same bandwidth. `flock -n`, from util-linux, s
 run while the previous one still holds the lock. On systems without `flock`, use whatever locking
 the scheduler offers.
 
-Cron mails whatever a job prints. With `--log-file`, that's only error lines, so a mail means
+Cron mails whatever a job prints. With `--quiet`, that's only error lines, so a mail means
 something failed.
 
 ## systemd
@@ -75,10 +75,10 @@ sudo systemctl enable --now s3mirror.timer
 ```
 
 Create the `s3mirror` user and give it the log directory, and make `/etc/s3mirror.yaml` readable
-only by that user. If you'd rather keep logs in the journal, drop `--log-file`. The journal records
-the console output, warnings and errors at their own priority, so `journalctl -u s3mirror.service
--p warning` shows only those, though at the normal level it only reports how many objects each
-bucket deleted, not which. With `--debug` instead, the journal gets every key.
+only by that user. The journal records the console output as well, warnings and errors at their own
+priority, so `journalctl -u s3mirror.service -p warning` shows only those. At the normal level it
+only reports how many objects each bucket deleted, not which; the log file has every key, and so
+does the journal with `--debug`. If the journal is enough, drop `--log-file`.
 
 A failed run leaves the service in the `failed` state, which `systemctl --failed` and most
 monitoring will pick up. Add `OnFailure=` to the `[Unit]` section to run a notification unit as

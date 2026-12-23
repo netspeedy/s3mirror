@@ -39,16 +39,17 @@ def test_console_lines_carry_the_time_level_and_component(
 ):
     """Info goes to standard output and warnings and errors to standard error, every
     line with its UTC time, level and component, and the start-up block first. The
-    log file gets the same lines, debug included."""
+    log file gets the same lines and the debug ones, and takes nothing off the
+    console."""
     log_file = tmp_path / "s3mirror.log"
     held_deletes(source, destination, config)
 
-    code, out, err = run_streams(config, "--log-file", str(log_file), "--debug")
+    code, out, err = run_streams(config, "--log-file", str(log_file))
 
     assert code == 1
     for line in out.splitlines() + err.splitlines():
         assert PREFIX.match(line) and COMPONENT.match(line[27:]), line
-    assert levels(out) == {"DEBUG", "INFO"} and levels(err) == {"WARN", "ERROR"}
+    assert levels(out) == {"INFO"} and levels(err) == {"WARN", "ERROR"}
     headline = out.splitlines()[0]
     assert re.fullmatch(r"\S+ INFO  sync       s3mirror \S+ mirror started", headline)
     assert re.search(r"^\S+ INFO  sync         Build: +\S+$", out, re.M), out
@@ -59,7 +60,10 @@ def test_console_lines_carry_the_time_level_and_component(
     )
     assert len(logged(out, "Run finished")) == 1
     written = log_file.read_text(encoding="utf-8").splitlines()
-    assert sorted(written) == sorted(out.splitlines() + err.splitlines())
+    assert all(PREFIX.match(line) for line in written), written
+    assert levels("\n".join(written)) == {"DEBUG", "INFO", "WARN", "ERROR"}
+    shown = [line for line in written if line[21:26] != "DEBUG"]
+    assert sorted(shown) == sorted(out.splitlines() + err.splitlines())
 
 
 def test_every_line_of_a_traceback_carries_the_prefix(
