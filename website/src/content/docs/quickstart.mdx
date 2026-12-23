@@ -95,15 +95,7 @@ matching export, an older copy of `config/settings.json` and a stray `exports/ol
 doesn't have `media-assets` at all:
 
 ```text title="Output"
-2026-12-21T20:06:55Z INFO  sync       s3mirror 1.4.0 mirror started
-2026-12-21T20:06:55Z INFO  sync         Build:        1.4.0
-2026-12-21T20:06:55Z INFO  sync         Source:       http://127.0.0.1:9000
-2026-12-21T20:06:55Z INFO  sync         Destination:  http://127.0.0.1:9001
-2026-12-21T20:06:55Z INFO  sync         Buckets:      all on the source
-2026-12-21T20:06:55Z INFO  sync         Workers:      20
-2026-12-21T20:06:55Z INFO  sync         Delete limit: deletes off
-2026-12-21T20:06:55Z INFO  sync         Compare:      etag
-2026-12-21T20:06:55Z INFO  sync         Verify:       checksums
+2026-12-21T20:06:55Z INFO  sync       Run started | version=1.4.1 build=1.4.1 source=http://127.0.0.1:9000 destination=http://127.0.0.1:9001 buckets="all on the source" workers=20 delete_limit="deletes off" compare=etag verify=checksums
 2026-12-21T20:06:55Z INFO  sync       Source connected | buckets=2
 2026-12-21T20:06:55Z INFO  sync       Destination connected | buckets=1
 2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=0 size=100.8KiB duration=0s
@@ -115,7 +107,7 @@ doesn't have `media-assets` at all:
 The two new exports and the changed `settings.json` were copied, the matching export was skipped,
 and `media-assets` was created and filled. The stray `old-report.csv` is still there, because
 `--no-delete` was set. These runs were made against two local stand-ins for the endpoints, which is
-why the start-up block names `127.0.0.1` and the transfers take no time; the output is otherwise
+why the `Run started` line names `127.0.0.1` and the transfers take no time; the output is otherwise
 exactly what s3mirror prints. Each bucket gets one `Bucket finished` line, and the run ends with
 `Run finished`, whose `result` matches the exit code.
 
