@@ -265,7 +265,7 @@ Flags override the config for a single run.
 | `--verify-metadata` | Like `--verify`, and compare every object's metadata too. |
 | `-q`, `--quiet` | Errors only on the console. |
 | `-d`, `--debug` | Verbose output, including every transfer decision. |
-| `-l`, `--log-file FILE` | Write a full debug log to a file. The console shows only errors unless `--debug` is also set. |
+| `-l`, `--log-file FILE` | Write a full debug log to a file as well. The console is unchanged; add `--quiet` to keep it to errors. |
 | `--log-format FORMAT` | `console` (the default), `json`, or `classic` for the banner-style output from before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it too. |
 | `--show-config` | Print the effective configuration with the keys redacted, then exit. |
 | `--version` | Print the version and exit. |
@@ -293,7 +293,7 @@ objects copied and deleted, and the bytes copied.
 | Normal | A line per bucket and the run's result | None | Interactive runs |
 | `--debug` | Every decision | None | Troubleshooting |
 | `--quiet` | Errors only | None | Minimal cron output |
-| `--log-file` | Errors only, unless `--debug` is set | Full debug log | Production automation |
+| `--log-file --quiet` | Errors only | Full debug log | Production automation |
 
 Every line starts with the time in UTC, the level and the component, and warnings
 and errors go to standard error. With `--log-format json` each line is a JSON

@@ -20,8 +20,8 @@ export const verifyOptions = [
 
 export const outputOptions = [
   { short: "-q", flag: "--quiet", description: "Print only error lines on the console. Wins over `--debug` when both are given." },
-  { short: "-d", flag: "--debug", description: "Print debug lines on the console too: every listing, comparison, copy and deletion. With `--log-file`, keeps the console at debug instead of errors only." },
-  { short: "-l", flag: "--log-file", arg: "FILE", description: "Append every line, debug included, to this file in the same format as the console, and print only error lines on the console unless `--debug` is also given. The directory must already exist." },
+  { short: "-d", flag: "--debug", description: "Print debug lines on the console too: every listing, comparison, copy and deletion." },
+  { short: "-l", flag: "--log-file", arg: "FILE", description: "Append every line, debug included, to this file in the same format as the console. The console still shows what the other flags give it, so add `--quiet` to keep it to errors. The directory must already exist." },
   { flag: "--log-format", arg: "FORMAT", default: "console", description: "How lines are written: `console`, one line each with the time, level and component; `json`, one object per line; or `classic`, the banner-style output s3mirror printed before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it when the flag isn't given." },
 ];
 
@@ -111,8 +111,7 @@ options:
   -c, --config FILE     Configuration file path (.yaml, .yml or .json)
   -q, --quiet           Quiet mode - only errors (for cron)
   -d, --debug           Debug mode - verbose output
-  -l, --log-file FILE   Log to file (console shows only errors unless --debug
-                        specified)
+  -l, --log-file FILE   Log to file as well, debug included
   --log-format FORMAT   console (the default), json, or classic for the older
                         banner-style output; S3MIRROR_LOG_FORMAT sets it too
   -w, --workers N       Number of parallel workers (default: max_workers, 20
@@ -141,7 +140,7 @@ Examples:
   s3mirror --config /etc/s3mirror.yaml --quiet
 
   # Log to file (only errors on the console, everything in the file)
-  s3mirror --config /etc/s3mirror.yaml --log-file /var/log/s3mirror.log
+  s3mirror --config /etc/s3mirror.yaml --quiet --log-file /var/log/s3mirror.log
 
   # Log to file with debug console output too
   s3mirror --config /etc/s3mirror.yaml --debug --log-file /var/log/s3mirror.log
