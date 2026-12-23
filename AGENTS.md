@@ -150,10 +150,12 @@
 
 ## Workflow & Security Rules
 
-- Workflows that commit or tag do so as `netspeedybot`
-  (`45371234+netspeedybot@users.noreply.github.com`), never as
-  `github-actions[bot]`. `automated-only.sh` trusts that email, so nobody
-  commits or opens pull requests as netspeedybot by hand. The one exception is
+- Workflows that commit or tag do so as `netspeedy[bot]`
+  (`372500979+netspeedy[bot]@users.noreply.github.com`), the netspeedy GitHub
+  App, with a token each job mints from the App's key in the step before it's
+  used; never as `github-actions[bot]`. `automated-only.sh` trusts that email,
+  and netspeedybot's, which older commits carry, so nobody uses the App's key
+  by hand. The one exception is
   the format commit on `main`, which Auto-format makes through GitHub's API
   with `GITHUB_TOKEN`, so it's `github-actions[bot]`'s. Workflows never
   `git push` a commit to `main` or to the tap; they go through
@@ -208,7 +210,7 @@
     both. A run does nothing once `main` has moved past its commit.
   - When something release-bearing has landed since the last stable tag and
     `__version__` doesn't match the next version, it commits the change as
-    netspeedybot (`scripts/release/update-release-metadata.sh`, subject
+    netspeedy[bot] (`scripts/release/update-release-metadata.sh`, subject
     `chore(release): update release metadata for vX.Y.Z`) through GitHub's
     `createCommitOnBranch` (`scripts/release/github-commit.sh`), so GitHub
     signs it, and stops. Lint runs
@@ -234,9 +236,10 @@
     commit.
   - Automated Release Candidate and Dependabot Merge trigger on Lint by its
     name, `Lint (Pull Requests)`, so renaming it means updating both.
-  - `RELEASE_AUTOMATION_TOKEN` pushes the metadata commits and the tags,
-    because a push made with `GITHUB_TOKEN` starts no workflows. The `release`
-    Environment holds it, and only `main` and `v*` tags can use it. Without it,
+  - The App's token pushes the metadata commits and the tags, because a push
+    made with `GITHUB_TOKEN` starts no workflows. The `release` Environment
+    holds its key, `NETSPEEDY_APP_PRIVATE_KEY`, and only `main` and `v*` tags
+    can use it. Without it,
     Automated Release Candidate skips tagging and Promote Release Candidate
     fails.
   - Every tag gets its GitHub release (`github-release.yml`), with notes
@@ -277,10 +280,10 @@
   only when its update conflicts, so a pull request whose Lint failed against
   an older `main` would never run it again. `scripts/release/refresh-stale.sh`
   and `refresh-from-main.sh` (byte-identical to cctx's and access's copies)
-  make the merge through GitHub's merge API with `AUTOMATION_AUTOMERGE_TOKEN`,
-  marked `[dependabot skip]` so Dependabot keeps managing the branch. GitHub
-  signs it as netspeedybot's, so the per-commit check accepts it, and the Lint
-  run its push starts is netspeedybot's too, which is why the merge job's
+  make the merge through GitHub's merge API with the App's token, marked
+  `[dependabot skip]` so Dependabot keeps managing the branch. GitHub signs it
+  as netspeedy[bot]'s, so the per-commit check accepts it, and the Lint run its
+  push starts is netspeedy[bot]'s too, which is why the merge job's
   `workflow_run` condition admits that actor as well as Dependabot; the
   candidate step still only takes Dependabot's pull requests.
 - Container Image and Publish Homebrew Formula only publish tags that are on

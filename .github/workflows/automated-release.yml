@@ -63,26 +63,26 @@ jobs:
             exit 1
           fi
 
-      - name: Check release automation token
+      - name: Check the netspeedy App's key
         id: automation
         env:
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          NETSPEEDY_APP_PRIVATE_KEY: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
         run: |
-          if [ -n "${RELEASE_AUTOMATION_TOKEN}" ]; then
+          if [ -n "${NETSPEEDY_APP_PRIVATE_KEY}" ]; then
             echo "enabled=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
           echo "enabled=false" >> "${GITHUB_OUTPUT}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            echo "RELEASE_AUTOMATION_TOKEN is required to create release tags and trigger publish workflows." >&2
+            echo "NETSPEEDY_APP_PRIVATE_KEY is required to create release tags and trigger publish workflows." >&2
             exit 1
           fi
 
           {
             echo "Automated release tagging skipped."
             echo
-            echo "Add a \`RELEASE_AUTOMATION_TOKEN\` repository secret with contents and workflows write access to enable RC and stable tag creation."
+            echo "Add the netspeedy App's key to the release Environment as \`NETSPEEDY_APP_PRIVATE_KEY\`."
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Checkout repository
@@ -143,12 +143,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/automated-only.sh "${{ steps.release.outputs.previous_tag }}" "${RELEASE_SHA}" >> "${GITHUB_OUTPUT}"
 
+      - name: Mint the App token
+        id: app-token
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3yFK9Ms8wy1XPh
+          private-key: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Update release metadata on main
         id: metadata
         if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          RELEASE_AUTOMATION_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
 
@@ -168,8 +178,8 @@ jobs:
             exit 0
           fi
 
-          git config user.name "netspeedybot"
-          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git config user.name "netspeedy[bot]"
+          git config user.email "372500979+netspeedy[bot]@users.noreply.github.com"
           git add s3mirror.py
           git commit -m "chore(release): update release metadata for ${{ steps.candidate.outputs.stable_tag }}"
 
@@ -187,15 +197,25 @@ jobs:
           echo "updated=true" >> "${GITHUB_OUTPUT}"
           echo "reason=pushed" >> "${GITHUB_OUTPUT}"
 
+      - name: Mint the App token
+        id: app-token-2
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3yFK9Ms8wy1XPh
+          private-key: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create and push prerelease tag
         if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true'
         env:
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          RELEASE_AUTOMATION_TOKEN: ${{ steps.app-token-2.outputs.token }}
         run: |
           set -euo pipefail
 
-          git config user.name "netspeedybot"
-          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git config user.name "netspeedy[bot]"
+          git config user.email "372500979+netspeedy[bot]@users.noreply.github.com"
           git tag -a "${{ steps.candidate.outputs.candidate_tag }}" "${RELEASE_SHA}" \
             -m "Release candidate ${{ steps.candidate.outputs.candidate_tag }}"
           git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
@@ -213,15 +233,25 @@ jobs:
             container-image.yml
 
       # The candidate's publish workflows passed, so the same commit becomes the stable release.
+      - name: Mint the App token
+        id: app-token-3
+        if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true' && steps.authors.outputs.automated_only == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3yFK9Ms8wy1XPh
+          private-key: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create and push stable tag
         if: steps.existing.outputs.release_required == 'true' && steps.release.outputs.release_required == 'true' && steps.metadata.outputs.updated != 'true' && steps.authors.outputs.automated_only == 'true'
         env:
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          RELEASE_AUTOMATION_TOKEN: ${{ steps.app-token-3.outputs.token }}
         run: |
           set -euo pipefail
 
-          git config user.name "netspeedybot"
-          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git config user.name "netspeedy[bot]"
+          git config user.email "372500979+netspeedy[bot]@users.noreply.github.com"
           git tag -a "${{ steps.candidate.outputs.stable_tag }}" "${RELEASE_SHA}" \
             -m "Release ${{ steps.candidate.outputs.stable_tag }}"
           git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \

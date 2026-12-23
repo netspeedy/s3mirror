@@ -36,12 +36,12 @@ jobs:
             exit 1
           fi
 
-      - name: Check release automation token
+      - name: Check the netspeedy App's key
         env:
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          NETSPEEDY_APP_PRIVATE_KEY: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
         run: |
-          if [ -z "${RELEASE_AUTOMATION_TOKEN}" ]; then
-            echo "RELEASE_AUTOMATION_TOKEN is required to push the stable tag and trigger publish workflows." >&2
+          if [ -z "${NETSPEEDY_APP_PRIVATE_KEY}" ]; then
+            echo "NETSPEEDY_APP_PRIVATE_KEY is required to push the stable tag and trigger publish workflows." >&2
             exit 1
           fi
 
@@ -101,14 +101,23 @@ jobs:
           bash .image-check/scripts/release/check-image.sh --expect-version "${PRERELEASE_TAG}" --expect-revision "${RELEASE_SHA}" \
             --annotations "ghcr.io/${GITHUB_REPOSITORY}:${PRERELEASE_TAG}"
 
+      - name: Mint the App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3yFK9Ms8wy1XPh
+          private-key: ${{ secrets.NETSPEEDY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create and push stable tag
         env:
-          RELEASE_AUTOMATION_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN }}
+          RELEASE_AUTOMATION_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
 
-          git config user.name "netspeedybot"
-          git config user.email "45371234+netspeedybot@users.noreply.github.com"
+          git config user.name "netspeedy[bot]"
+          git config user.email "372500979+netspeedy[bot]@users.noreply.github.com"
           git tag -a "${{ steps.promote.outputs.stable_tag }}" "${{ steps.promote.outputs.release_sha }}" \
             -m "Promote ${{ steps.promote.outputs.prerelease_tag }} to ${{ steps.promote.outputs.stable_tag }}"
           git push "https://x-access-token:${RELEASE_AUTOMATION_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
