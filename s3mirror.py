@@ -26,9 +26,9 @@ import signal
 import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from threading import Lock
@@ -201,6 +201,11 @@ def field_value(value) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def log_time(when: datetime) -> str:
+    """A time as a log line gives it, in UTC to the second."""
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def log_span(seconds: float) -> str:
     """A duration as a log line gives it: 42s, 5m29s, 4h or 3h12m."""
     hours, rest = divmod(max(int(seconds), 0), 3600)
@@ -210,6 +215,12 @@ def log_span(seconds: float) -> str:
     if minutes:
         return f"{minutes}m{whole}s" if whole else f"{minutes}m"
     return f"{whole}s"
+
+
+def log_until(seconds: float) -> str:
+    """How long until something, to the minute, so an hourly line says 10h rather than
+    9h59m."""
+    return log_span(round(seconds / 60) * 60)
 
 
 def log_size(count: int) -> str:
@@ -225,6 +236,22 @@ def log_size(count: int) -> str:
 def log_finished(what: str, started: float, fields: dict) -> None:
     """How a run ended. It's INFO whatever the result: a failure has said why at ERROR."""
     log.info(event(what, **fields, duration=log_span(time.monotonic() - started)))
+
+
+def unexpected(
+    logger: logging.Logger, exc: BaseException, what: str = "", **fields
+) -> None:
+    """Logs an error nothing expected, with its traceback, once however many pieces of
+    work it ends, so it comes before each one's finished line."""
+    if getattr(exc, "logged", False):
+        return
+    said = f"{what} failed unexpectedly" if what else "Unexpected error"
+    logger.error(
+        event(said, **fields, error=repr(exc)),
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    with suppress(AttributeError):
+        exc.logged = True
 
 
 # ==========================================
@@ -2729,7 +2756,7 @@ def main():
         code = 128 + signum
     except Exception as err:  # pylint: disable=broad-except
         classic.exception("FATAL ERROR: %s", err)
-        log.error(event("Unexpected error", error=repr(err)), exc_info=True)
+        unexpected(log, err)
         code = 1
     finally:
         for signum, handler in previous.items():
