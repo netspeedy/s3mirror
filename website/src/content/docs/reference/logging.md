@@ -168,10 +168,10 @@ runs.
 
 ## The classic output
 
-`--log-format classic` prints what s3mirror printed before 1.4.0, when it was the default: a banner,
-a section for each bucket with `✓`, `⚠` and `✗` marks, and a summary at the end, all on standard
-output. With it, `--debug` puts the level before each line, the log file has its own timestamped
-lines, `--log-file` without `--debug` keeps the console to errors, config errors go to standard
-error before the run starts, and a log file it can't open stops it with a Python traceback. Use it if
-you read runs at a terminal and prefer that layout; anything that reads the output should use the
-default or JSON.
+Before 1.4.0, s3mirror printed a banner, a section for each bucket and a summary at the end, and
+`--log-format classic` kept that layout until 1.4.3 dropped it. A run that still asks for it, with
+the flag or `S3MIRROR_LOG_FORMAT=classic`, logs one warning and carries on in the console format:
+
+```text title="Output"
+2026-12-24T14:20:03Z WARN  sync       Log format retired, logging as console | log_format=classic
+```

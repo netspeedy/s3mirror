@@ -138,10 +138,11 @@
   formatter, field rendering and `event()`/`startup()` helpers there are a copy of
   infra-backup's (`backup/infra_backup.py` in netspeedy/containers), reflowed for black and
   Python 3.11; change both copies together. Helpers s3mirror doesn't call, such as
-  `startup()`, `log_time()` and `log_until()`, stay so the copy is whole. Each line on the
-  `classic` logger beside an event is `--log-format classic`, the output from before 1.4.0,
-  kept line for line: leave those lines alone, and when a change has to touch one, compare
-  classic output with v1.3.1's on the same run.
+  `startup()`, `log_time()` and `log_until()`, stay so the copy is whole. Console and
+  JSON are the only formats. `--log-format classic`, the banner-style output from before
+  1.4.0, went in 1.4.3; naming it, with the flag or `S3MIRROR_LOG_FORMAT`, logs one
+  `Log format retired` warning and runs as console, so a cron line that still has it
+  keeps working.
 - Never log or print secret keys, or access key IDs in full. Debug output and
   `--show-config` shorten access key IDs with `redact_key_id()`, and
   `--show-config` redacts both secret keys.
