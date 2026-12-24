@@ -258,7 +258,7 @@ Flags override the config for a single run.
 | `-q`, `--quiet` | Errors only on the console. |
 | `-d`, `--debug` | Verbose output, including every transfer decision. |
 | `-l`, `--log-file FILE` | Write a full debug log to a file as well. The console is unchanged; add `--quiet` to keep it to errors. |
-| `--log-format FORMAT` | `console` (the default), `json`, or `classic` for the banner-style output from before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it too. |
+| `--log-format FORMAT` | `console` (the default) or `json`. `S3MIRROR_LOG_FORMAT` sets it too. |
 | `--show-config` | Print the effective configuration with the keys redacted, then exit. |
 | `--version` | Print the version and exit. |
 

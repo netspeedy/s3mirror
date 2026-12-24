@@ -227,7 +227,7 @@ def isolated_run(monkeypatch):
             monkeypatch.delenv(name)
     monkeypatch.setattr(s3mirror, "RETRY_DELAY", 0)
     yield
-    for name in ("s3mirror", "s3mirror.classic", "py.warnings", *s3mirror.S3_LIBRARIES):
+    for name in ("s3mirror", "py.warnings", *s3mirror.S3_LIBRARIES):
         logging.getLogger(name).handlers.clear()
 
 
