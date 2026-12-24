@@ -41,7 +41,7 @@ import yaml
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 
 log = logging.getLogger("s3mirror")
 # Each part of a run logs under its own component.
