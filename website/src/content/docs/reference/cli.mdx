@@ -22,7 +22,7 @@ export const outputOptions = [
   { short: "-q", flag: "--quiet", description: "Print only error lines on the console. Wins over `--debug` when both are given." },
   { short: "-d", flag: "--debug", description: "Print debug lines on the console too: every listing, comparison, copy and deletion." },
   { short: "-l", flag: "--log-file", arg: "FILE", description: "Append every line, debug included, to this file in the same format as the console. The console still shows what the other flags give it, so add `--quiet` to keep it to errors. The directory must already exist." },
-  { flag: "--log-format", arg: "FORMAT", default: "console", description: "How lines are written: `console`, one line each with the time, level and component; `json`, one object per line; or `classic`, the banner-style output s3mirror printed before 1.4.0. `S3MIRROR_LOG_FORMAT` sets it when the flag isn't given." },
+  { flag: "--log-format", arg: "FORMAT", default: "console", description: "How lines are written: `console`, one line each with the time, level and component, or `json`, one object per line. `S3MIRROR_LOG_FORMAT` sets it when the flag isn't given." },
 ];
 
 export const otherOptions = [
@@ -84,9 +84,11 @@ lists them. Everything else comes from the file.
 ## Errors
 
 An unknown flag, a missing value, an empty `--bucket`, a `--workers` value that isn't a positive
-whole number or a `--log-format` other than the three prints usage and the problem to standard
-error and exits 2, before anything else happens. An unknown `S3MIRROR_LOG_FORMAT` isn't an error:
-s3mirror logs one warning and carries on in the console format.
+whole number or a `--log-format` other than `console` or `json` prints usage and the problem to
+standard error and exits 2, before anything else happens. An unknown `S3MIRROR_LOG_FORMAT` isn't an
+error: s3mirror logs one warning and carries on in the console format. Neither is `classic`, the
+banner-style output 1.4.3 dropped, from the flag or the variable; [Logging](/s3mirror/reference/logging/#the-classic-output)
+says what it does instead.
 
 ```text title="Output"
 usage: s3mirror [-h] [-c FILE] [-q] [-d] [-l FILE] [--log-format FORMAT]
@@ -112,8 +114,8 @@ options:
   -q, --quiet           Quiet mode - only errors (for cron)
   -d, --debug           Debug mode - verbose output
   -l, --log-file FILE   Log to file as well, debug included
-  --log-format FORMAT   console (the default), json, or classic for the older
-                        banner-style output; S3MIRROR_LOG_FORMAT sets it too
+  --log-format FORMAT   console (the default) or json; S3MIRROR_LOG_FORMAT
+                        sets it too
   -w, --workers N       Number of parallel workers (default: max_workers, 20
                         if unset)
   --bucket NAME         Mirror only this bucket; repeat for more (replaces

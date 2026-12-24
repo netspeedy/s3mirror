@@ -165,11 +165,13 @@ def test_the_journal_gets_priorities_instead_of_the_time(
     )
 
 
-def test_classic_keeps_the_older_output(source, config, run_streams):
-    """--log-format classic prints what s3mirror printed before the shared format."""
+def test_classic_logs_as_console(source, config, run_streams):
+    """--log-format classic, the output before 1.4.0, still runs: it's warned about
+    once and the run logs as console."""
     source.put("backups", {"day0.tar": b"old"})
 
     code, out, err = run_streams(config, "--log-format", "classic")
 
-    assert code == 0 and not err
-    assert "S3 BUCKET MIRROR" in out and not PREFIX.search(out)
+    assert code == 0
+    assert len(logged(err, "Log format retired, logging as console")) == 1
+    assert out.splitlines() and all(PREFIX.match(line) for line in out.splitlines())

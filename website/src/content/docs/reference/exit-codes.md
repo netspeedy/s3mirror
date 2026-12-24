@@ -62,8 +62,9 @@ with a traceback.
 ## 2
 
 A flag s3mirror doesn't know, a flag missing its value, an empty `--bucket`, a `--workers` value
-that isn't a whole number of at least 1, or a `--log-format` other than `console`, `json` or
-`classic`. It prints usage and the problem to standard error and exits before reading the config.
+that isn't a whole number of at least 1, or a `--log-format` other than `console` or `json` (the
+retired `classic` runs, with a warning). It prints usage and the problem to standard error and
+exits before reading the config.
 
 ## 130 and 143
 
