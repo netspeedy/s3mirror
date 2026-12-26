@@ -130,9 +130,11 @@ flowchart TD
     G -- No --> I[Keep on destination]
 ```
 
-If either listing fails, on its first page or partway through, the bucket is
-skipped with nothing copied or deleted and counted as an error, so a partial
-listing never makes objects look extraneous.
+The two listings are read a page at a time and walked together in key order, so
+a bucket of millions of objects needs no more memory than a small one. If either
+listing fails, on its first page or partway through, nothing in the bucket is
+deleted and it's counted as an error, so a partial listing never makes objects
+look extraneous. Copies found before the failure still go ahead.
 
 Comparing ETags works because each copy keeps the source's ETag. A plain object
 goes across in one streamed PUT with the source's MD5 as its `Content-MD5`, so the

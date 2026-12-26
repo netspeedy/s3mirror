@@ -203,7 +203,8 @@ All five are whole numbers of at least 1; sizes are in bytes. Some starting poin
   than one after another; keep `max_workers` at least as high as the number of them.
 - A rate-limited or shared endpoint: lower `max_workers`, or pass `--workers` for one run.
 - Memory: a checked copy holds an object of up to 8 MiB in memory and streams anything bigger, so
-  part sizes don't matter. With `verify_checksums: false`, each upload can hold up to
+  part sizes don't matter. Listings are read a page at a time, so a bucket of millions of objects
+  needs no more than a small one; only the keys waiting to be deleted are held. With `verify_checksums: false`, each upload can hold up to
   `max_concurrency` parts of `multipart_chunksize` in memory at once.
 - Where s3mirror chooses the part size, S3's limit of 10,000 parts per upload means about 78 GiB
   at the default 8 MiB, so for a larger object it raises the part size to the smallest whole

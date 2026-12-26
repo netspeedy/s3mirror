@@ -3,8 +3,9 @@ title: Change detection
 description: s3mirror copies an object when its key is missing at the destination, or its size or ETag differs, and what that comparison doesn't see.
 ---
 
-For each bucket, s3mirror lists every object on both sides and keeps three things per object: its
-key, its size in bytes and its ETag. Then, for each source object:
+For each bucket, s3mirror lists the objects on both sides a page at a time and walks the two
+listings together in key order, looking at three things per object: its key, its size in bytes and
+its ETag. As the walk reaches each source object:
 
 | At the destination | What happens |
 | --- | --- |
@@ -16,15 +17,17 @@ key, its size in bytes and its ETag. Then, for each source object:
 With `--debug` you can see each decision as the run makes it:
 
 ```text title="Output, part of a --debug run"
-2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=100.1KiB
-2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=3 pages=1 size=50.1KiB
 2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=config/settings.json reason=size source_bytes=2382 destination_bytes=2152
 2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=dists/stable/InRelease reason=etag source=7ed3ca633f61b05d23c5b5c37537c2a4 destination=a0d874a2e680a2b566cb7f01c5dc3d09
+2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=3 pages=1 size=50.1KiB
 2026-12-21T20:10:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-02.csv reason=new size=49.8KiB
+2026-12-21T20:10:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=100.1KiB
 2026-12-21T20:10:55Z DEBUG bucket     Bucket compared | bucket=app-data objects=4 destination_objects=3 copies=3 deletes=0 size=52.1KiB
 ```
 
 The fourth source object, `exports/2026-11-01.csv`, matched on both, so it isn't mentioned at all.
+Each copy starts as soon as the walk finds it, so the `Copied` lines, left out here, come between
+the decisions, and `Bucket compared` comes once both listings and every copy have finished.
 
 ## Why ETags work here
 

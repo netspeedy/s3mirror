@@ -186,3 +186,101 @@ def test_deletes_within_the_limit_go_ahead(
 
     assert code == 0, output
     assert destination.objects("backups") == {"day3.tar": b"old"}
+
+
+# Keys whose UTF-8 binary order differs from a case-folded order, from walking a
+# folder tree ('.' and '-' sort before '/'), or from UTF-16's (U+E000 against U+1F600).
+SHARED = ["Backups/Linux/VPN/etc.tar.gz", "a b", "a/b", "icons/nagios.png", "z"]
+CHANGED = ["B/x", "a.b", "icons/nagios/3com.gif"]
+ONLY_SOURCE = ["0", "A.txt", "a-b", "caf\u00e9", "\ue000"]
+ONLY_DESTINATION = ["9", "Backups/Linux/boxee.deb", "a_b", "\U0001f600 smile"]
+
+
+def test_both_listings_are_walked_together_a_page_at_a_time(
+    source, destination, config, run, faults
+):
+    """Keys interleave across pages of different sizes on each side, and every copy
+    and delete still lands on the right key."""
+    source.put("app-data", {key: b"same" for key in SHARED})
+    source.put("app-data", {key: b"new" for key in CHANGED + ONLY_SOURCE})
+    destination.put("app-data", {key: b"same" for key in SHARED})
+    destination.put("app-data", {key: b"old" for key in CHANGED + ONLY_DESTINATION})
+    faults.page_size("SOURCE", 2)
+    faults.page_size("DESTINATION", 3)
+
+    code, output = run(config)
+
+    assert code == 0, output
+    assert destination.objects("app-data") == source.objects("app-data")
+    assert logged(output, "Run finished", copied="8", deleted="4")
+    code, output = run(config, "--verify")
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("side", ["SOURCE", "DESTINATION"])
+def test_a_listing_out_of_order_fails_the_bucket_and_deletes_nothing(
+    source, destination, config, run, faults, side
+):
+    """Walking both listings together needs each in key order, so one that isn't
+    counts as a failed listing."""
+    source.put("app-data", IN_SYNC)
+    destination.put("app-data", {"stray.txt": b"x", **IN_SYNC})
+    before = destination.objects("app-data")
+    faults.tamper(side, "ListObjectsV2", lambda parsed: parsed["Contents"].reverse())
+
+    code, output = run(config)
+
+    assert code == 1, output
+    assert logged(
+        output, "Listing failed", side=side.lower(), error="keys out of order"
+    )
+    assert logged(output, "Bucket finished", bucket="app-data", result="failed")
+    assert destination.objects("app-data") == before
+
+
+@pytest.mark.parametrize(
+    "side, copied",
+    [("SOURCE", ["a.txt", "b.txt"]), ("DESTINATION", ["a.txt", "b.txt", "c.txt"])],
+)
+def test_a_listing_that_fails_partway_keeps_its_copies_and_deletes_nothing(
+    source, destination, config, run, faults, side, copied
+):
+    """Copies start as the listings are walked, so those made before the failure stay,
+    but nothing is deleted without two complete listings."""
+    source.put("app-data", {key: b"new" for key in ["a.txt", "b.txt", "c.txt"]})
+    source.put("app-data", {key: b"new" for key in ["e.txt", "g.txt"]})
+    destination.put("app-data", {key: b"x" for key in ["b0.txt", "d.txt", "f.txt"]})
+    before = destination.objects("app-data")
+    faults.page_size(side, 2)
+    faults.fail(side, "ListObjectsV2", bucket="app-data", after=1)
+
+    code, output = run(config)
+
+    assert code == 1, output
+    assert logged(output, "Listing failed", side=side.lower(), listed="2")
+    assert destination.objects("app-data") == before | dict.fromkeys(copied, b"new")
+
+
+def test_deletes_are_counted_against_the_whole_destination_listing(
+    source, destination, config, run, faults
+):
+    """The limit compares every delete with every destination object, across pages,
+    once the copies are done."""
+    destination.put("backups", {f"day{n}.tar": b"old" for n in range(8)})
+    source.put("backups", {f"day{n}.tar": b"old" for n in range(3, 8)})
+    source.put("backups", {"day8.tar": b"new", "day9.tar": b"new"})
+    faults.page_size("SOURCE", 2)
+    faults.page_size("DESTINATION", 2)
+    config.setdefault("sync", {})["max_delete_percent"] = 25
+
+    code, output = run(config)
+
+    assert code == 1, output
+    held = logged(output, "Deletes held back", bucket="backups")
+    assert held and held[0]["deletes"] == "3" and held[0]["objects"] == "8"
+    assert sorted(destination.objects("backups")) == [f"day{n}.tar" for n in range(10)]
+
+    code, output = run(config, "--max-delete-percent", "40")
+
+    assert code == 0, output
+    assert destination.objects("backups") == source.objects("backups")

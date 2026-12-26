@@ -32,15 +32,15 @@ scheduler whether the run counted any errors.
    them one at a time.
 
 3. For each bucket, it creates the bucket at the destination if it isn't there, then lists the
-   objects on both sides and compares them by key, size and ETag. If either listing fails, it skips
-   the bucket and counts an error.
+   objects on both sides a page at a time and compares them by key, size and ETag. If either listing
+   fails, it deletes nothing in the bucket and counts an error.
 
-4. It copies every object that's missing at the destination or has a different size or ETag, up to
-   20 at a time by default. Each copy goes from the source through the machine running s3mirror to
+4. As it goes, it copies every object that's missing at the destination or has a different size or
+   ETag, up to 20 at a time by default. Each copy goes from the source through the machine running s3mirror to
    the destination, keeps the source's metadata and ETag, and is checked against the source's MD5.
 
-5. If deletion is on, it then deletes every object in the destination bucket whose key the source
-   doesn't have.
+5. If deletion is on, once both listings are complete and the copies are done, it deletes every
+   object in the destination bucket whose key the source doesn't have.
 
 6. It logs a line for each bucket and one for the whole run, with the objects copied and deleted
    and the bytes copied, and exits 0 if it counted no errors or 1 if it did.
