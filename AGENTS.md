@@ -194,7 +194,9 @@
   its commit, and the index and manifest annotations match the labels. Automated
   Release Candidate waits on that run, and Promote Release Candidate runs the
   same check on the candidate's image, against the candidate's tag and commit,
-  before it tags stable. Both take the script from the workflow's own commit.
+  before it tags stable. When the candidate's image isn't published yet, it first waits for the
+  candidate's Container Image run, so a promotion started as the candidate is
+  tagged waits rather than fails. Both take the script from the workflow's own commit.
   Don't replay a tag older than v1.3.1: the check runs only after the push, so
   the replay rebuilds that release from its own Dockerfile, which has no vendor
   label, and retags it (`latest` too, for a stable tag) with fewer labels than
