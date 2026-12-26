@@ -33,18 +33,21 @@ run it again without cleaning anything up.
    credential can't see, or the create fails, the bucket is skipped, counted as an error, and the
    run moves on to the next one.
 
-4. **Listings.** It lists every object in the bucket on both sides with `ListObjectsV2`, page by
-   page, keeping each key, its size and its ETag. If either listing fails, on any page, the bucket
-   is skipped with nothing copied or deleted, counted as an error, and the run moves on to the next
-   one.
+4. **Listings.** It lists the bucket's objects on both sides with `ListObjectsV2`, a page at a
+   time, and walks the two listings together in key order, holding only the page each side is on.
+   S3 returns keys in UTF-8 binary order, and a side whose keys don't come back in that order
+   counts as a failed listing. If either listing fails, on any page, the walk stops there and the
+   bucket counts as an error: nothing in it is deleted, and the run moves on to the next one.
 
-5. **Comparison.** A source object is copied if the destination has no object with that key, or
-   has one of a different size or ETag. With deletion on, every destination key the source doesn't
-   have is marked for deletion. [Change detection](/s3mirror/how-it-works/change-detection/) and
+5. **Comparison.** As the walk reaches each key, a source object is copied if the destination has
+   no object with that key, or has one of a different size or ETag. With deletion on, every
+   destination key the source doesn't have is noted for deletion.
+   [Change detection](/s3mirror/how-it-works/change-detection/) and
    [Deletion](/s3mirror/how-it-works/deletion/) go through both rules.
 
-6. **Copies.** The copies run in parallel, each checked against the source as it's made. When
-   they've all finished, failed or not, the deletions run, also in parallel.
+6. **Copies.** Each copy starts as soon as the walk finds it, in parallel, and is checked against
+   the source as it's made. Once both listings are complete and every copy has finished, failed or
+   not, the deletions run, also in parallel.
 
 7. **Summary.** After the last bucket it prints how many buckets it processed and created, how
    many objects it copied, how many of those couldn't be verified against the source, how many it
@@ -89,7 +92,9 @@ Three settings in the `performance` section decide how much runs at once:
 
 Buckets are always handled one after another; only the objects within a bucket run in parallel.
 Each multipart object is copied one part at a time, and every copy over 8 MiB is streamed, so
-memory use doesn't grow with object or part size. `--workers` overrides `max_workers` for one run.
+memory use doesn't grow with object or part size. The listings are read a page at a time and only a
+few copies per worker wait their turn, so it doesn't grow with the number of objects either: the
+one thing held is the keys waiting to be deleted. `--workers` overrides `max_workers` for one run.
 
 ## What a run counts as an error
 

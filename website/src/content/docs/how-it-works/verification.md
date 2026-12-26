@@ -84,15 +84,16 @@ s3mirror --config config.yaml --verify
 s3mirror --config config.yaml --bucket app-data --verify-metadata
 ```
 
-`--verify` writes nothing. For each selected bucket it lists both sides and reports keys missing at
-the destination, keys only at the destination, and objects whose size or ETag differs, with the
-first five keys of each kind (`--debug` and `--log-file` get the rest). A bucket missing at the
+`--verify` writes nothing. For each selected bucket it walks both sides' listings together, a page
+at a time, and reports keys missing at the destination, keys only at the destination, and objects
+whose size or ETag differs as it finds them, with the first five keys of each kind (`--debug` and
+`--log-file` get the rest). A bucket missing at the
 destination is reported, never created. ETags are compared only with `compare: etag`, so `--verify`
 judges a mirror the way the mirror does. Keys only at the destination count as a difference even
 when deletion is off.
 
-`--verify-metadata` does all that, then sends `HeadObject` for every object present on both sides
-and compares the metadata s3mirror copies, naming each header that differs. That's two requests per
+`--verify-metadata` does all that, and sends `HeadObject` for every object present on both sides
+as the walk reaches it, comparing the metadata s3mirror copies and naming each header that differs. That's two requests per
 object, spread across `max_workers`.
 
 ```text title="Output"
@@ -105,7 +106,7 @@ object, spread across `max_workers`.
 The `Run finished` line is the verdict, with the same fields every time. Its `result` is `success`
 when everything matched, and `failed` when anything differed or a bucket couldn't be checked: one
 that couldn't be listed in full, or whose objects' metadata couldn't be read, can't be said to
-match. `failed` counts those buckets, and a count is left out when that comparison wasn't made.
+match, though the differences found before its listing failed are still reported. `failed` counts those buckets, and a count is left out when that comparison wasn't made.
 `--verify` exits 0 for `success` and 1 otherwise. A bucket that differs gets a `Bucket differs`
 error line with its counts, so with `--quiet` the console shows those along with any failed calls,
 and nothing at all when everything matched.

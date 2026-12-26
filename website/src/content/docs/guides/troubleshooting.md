@@ -116,12 +116,17 @@ the next run tries again. The two `Copy retry` warnings before it show the earli
 2026-12-21T20:10:15Z INFO  bucket     Bucket finished | result=failed bucket=app-data copied=0 deleted=0 size=0B errors=1 duration=0s
 ```
 
-Nothing in the bucket is copied or deleted, the failure is counted as an error, and the run carries
-on with the next bucket. An `AccessDenied` means the credential on the side named can see the
+Nothing in the bucket is deleted, the failure is counted as an error, and the run carries on with
+the next bucket. Copies the run had already found before the listing failed still go ahead, so
+`copied` isn't always 0. An `AccessDenied` means the credential on the side named can see the
 bucket but lacks `s3:ListBucket` on it: grant it, or add the bucket to `exclude_buckets` if it
 shouldn't be mirrored. A timeout or connection error as its `error` means the endpoint stopped
-answering and botocore's retries ran out; the next run lists the bucket again from the start. [Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a partial
-listing is never used.
+answering and botocore's retries ran out; the next run lists the bucket again from the start.
+`error="keys out of order"` means that side returned a key that doesn't sort after the one before
+it in UTF-8 binary order, which s3mirror needs to walk both sides together; the line names both
+keys. That's a fault in the store, so take it to its provider.
+[Deletion](/s3mirror/how-it-works/deletion/#when-a-listing-fails) explains why a partial listing is
+never used.
 
 ## More was deleted than expected
 

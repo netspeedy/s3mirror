@@ -25,6 +25,7 @@ import re
 import signal
 import sys
 import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from copy import deepcopy
@@ -32,7 +33,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 import boto3
 import botocore
@@ -600,6 +601,87 @@ def bucket_create_failed(bucket: str, err: Exception) -> Event:
     )
 
 
+class ListingFailed(Exception):
+    """A listing that stopped before its last page, once it has logged why."""
+
+
+class Listing:  # pylint: disable=too-few-public-methods
+    """One side's objects in a bucket as (key, size, ETag), read a page at a time.
+
+    Walking both sides together depends on S3's UTF-8 binary key order, which is the
+    order Python compares strings in, so a key that doesn't sort after the one before
+    it fails the listing just as an error does. The counts are of what's been read so
+    far, and complete is set once the last page has been.
+    """
+
+    def __init__(self, client, bucket: str, side: str):
+        self.client, self.bucket, self.side = client, bucket, side
+        self.objects = self.pages = self.size = 0
+        self.complete = False
+
+    def __iter__(self) -> Iterator[Tuple[str, int, str]]:
+        previous = None
+        try:
+            paginator = self.client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket):
+                self.pages += 1
+                for obj in page.get("Contents", []):
+                    key = obj["Key"]
+                    if previous is not None and key <= previous:
+                        self._failed("keys out of order", key=key, after=previous)
+                    previous = key
+                    self.objects += 1
+                    self.size += obj["Size"]
+                    yield key, obj["Size"], normalise_etag(obj.get("ETag"))
+        except (
+            botocore.exceptions.BotoCoreError,
+            botocore.exceptions.ClientError,
+        ) as err:
+            self._failed(err, status_code=status_code(err))
+        self.complete = True
+        bucket_log.debug(
+            event(
+                "Listed",
+                bucket=self.bucket,
+                side=self.side,
+                objects=self.objects,
+                pages=self.pages,
+                size=log_size(self.size),
+            )
+        )
+
+    def _failed(self, error, **fields):
+        bucket_log.error(
+            event(
+                "Listing failed",
+                bucket=self.bucket,
+                side=self.side,
+                listed=self.objects,
+                status_code=fields.pop("status_code", None),
+                error=error,
+                **fields,
+            )
+        )
+        raise ListingFailed(self.side)
+
+
+def merged(source, destination):
+    """Walk two key-ordered listings together, yielding each key with its (size, ETag)
+    on each side, or None on a side that hasn't got it."""
+    src_items, dest_items = iter(source), iter(destination)
+    src, dest = next(src_items, None), next(dest_items, None)
+    while src is not None or dest is not None:
+        if dest is None or (src is not None and src[0] < dest[0]):
+            yield src[0], src[1:], None
+            src = next(src_items, None)
+        elif src is None or dest[0] < src[0]:
+            yield dest[0], None, dest[1:]
+            dest = next(dest_items, None)
+        else:
+            yield src[0], src[1:], dest[1:]
+            src, dest = next(src_items, None), next(dest_items, None)
+
+
 class S3Mirror:  # pylint: disable=too-many-instance-attributes
     """High-performance S3 bucket mirroring engine."""
 
@@ -900,51 +982,6 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             self.stats["errors"] += 1
             return False
 
-    def list_objects(
-        self, client, bucket_name: str, label: str
-    ) -> Optional[Dict[str, Tuple[int, str]]]:
-        """List every object in a bucket as {key: (size, ETag)}.
-
-        Returns None if the listing didn't complete, which is never the same as an
-        empty bucket: a partial listing would make the missing keys look extraneous.
-        """
-        objects: Dict[str, Tuple[int, str]] = {}
-        page_count = 0
-        try:
-            paginator = client.get_paginator("list_objects_v2")
-            for page in paginator.paginate(Bucket=bucket_name):
-                page_count += 1
-                for obj in page.get("Contents", []):
-                    objects[obj["Key"]] = (obj["Size"], normalise_etag(obj.get("ETag")))
-        except (
-            botocore.exceptions.BotoCoreError,
-            botocore.exceptions.ClientError,
-        ) as err:
-            bucket_log.error(
-                event(
-                    "Listing failed",
-                    bucket=bucket_name,
-                    side=label,
-                    listed=len(objects),
-                    status_code=status_code(err),
-                    error=err,
-                )
-            )
-            return None
-
-        bucket_log.debug(
-            event(
-                "Listed",
-                bucket=bucket_name,
-                side=label,
-                objects=len(objects),
-                pages=page_count,
-                size=log_size(sum(size for size, _ in objects.values())),
-            )
-        )
-
-        return objects
-
     def copy_object(self, bucket: str, key: str) -> Optional[str]:
         """Copy one object, returning VERIFIED, UNVERIFIED or UNCHECKED, or None.
 
@@ -1225,84 +1262,50 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             )
             return False
 
-    def _calculate_differences(
-        self,
-        bucket: str,
-        src_objects: Dict[str, Tuple[int, str]],
-        dest_objects: Dict[str, Tuple[int, str]],
-    ) -> Tuple[List[Tuple[str, int]], Set[str], int]:
-        """Determine what to copy and delete, and total bytes to copy."""
-        to_copy: List[Tuple[str, int]] = []
-        to_delete: Set[str] = set()
-        total_copy_bytes = 0
+    def _copy_reason(self, bucket: str, key: str, src, dest) -> bool:
+        """Whether a source object needs copying over what the destination has, saying
+        why at debug level."""
+        size, etag = src
+        if dest is None:
+            reason = {"reason": "new", "size": log_size(size)}
+        elif dest[0] != size:
+            reason = {
+                "reason": "size",
+                "source_bytes": size,
+                "destination_bytes": dest[0],
+            }
+        elif self.compare == "etag" and dest[1] != etag:
+            reason = {"reason": "etag", "source": etag, "destination": dest[1]}
+        else:
+            return False
+        copy_log.debug(event("To copy", bucket=bucket, key=key, **reason))
+        return True
 
-        for key, (size, etag) in src_objects.items():
-            if key not in dest_objects:
-                to_copy.append((key, size))
-                total_copy_bytes += size
-                copy_log.debug(
-                    event(
-                        "To copy",
-                        bucket=bucket,
-                        key=key,
-                        reason="new",
-                        size=log_size(size),
-                    )
-                )
-                continue
-            dest_size, dest_etag = dest_objects[key]
-            if dest_size != size:
-                to_copy.append((key, size))
-                total_copy_bytes += size
-                copy_log.debug(
-                    event(
-                        "To copy",
-                        bucket=bucket,
-                        key=key,
-                        reason="size",
-                        source_bytes=size,
-                        destination_bytes=dest_size,
-                    )
-                )
-            elif self.compare == "etag" and dest_etag != etag:
-                to_copy.append((key, size))
-                total_copy_bytes += size
-                copy_log.debug(
-                    event(
-                        "To copy",
-                        bucket=bucket,
-                        key=key,
-                        reason="etag",
-                        source=etag,
-                        destination=dest_etag,
-                    )
-                )
-
-        if self.delete_extraneous:
-            extra = set(dest_objects.keys()) - set(src_objects.keys())
-            if extra:
-                to_delete = extra
-                if delete_log.isEnabledFor(logging.DEBUG):
-                    for key in sorted(to_delete):
+    def _to_copy(self, bucket: str, source, destination, plan: dict) -> Iterator[str]:
+        """The keys to copy, as walking both listings finds them, with the copies'
+        count and size and the keys to delete noted in plan. A listing that fails, which
+        has said so, ends the walk."""
+        try:
+            for key, src, dest in merged(source, destination):
+                if src is None:
+                    if self.delete_extraneous:
+                        plan["deletes"].append(key)
                         delete_log.debug(event("To delete", bucket=bucket, key=key))
+                elif self._copy_reason(bucket, key, src, dest):
+                    plan["copies"] += 1
+                    plan["size"] += src[0]
+                    yield key
+        except ListingFailed:
+            pass
 
-        return to_copy, to_delete, total_copy_bytes
-
-    def _run_parallel_copy(
-        self, bucket_name: str, to_copy: List[Tuple[str, int]]
-    ) -> None:
-        """Execute parallel object copies."""
-        if not to_copy:
-            return
-
+    def _run_parallel_copy(self, bucket_name: str, keys: Iterable[str]) -> None:
+        """Copy each key in the pool as it comes."""
         failed = 0
 
         with self._workers() as executor:
             completed = 0
             for outcome in self._each_result(
-                executor,
-                partial(self.copy_object, bucket_name),
-                (key for key, _ in to_copy),
+                executor, partial(self.copy_object, bucket_name), keys
             ):
                 completed += 1
                 if outcome:
@@ -1319,7 +1322,6 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                             "Copy progress",
                             bucket=bucket_name,
                             done=completed,
-                            total=len(to_copy),
                             failed=failed,
                         )
                     )
@@ -1374,7 +1376,6 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         with self._finishing(bucket_name) as found:
             self._sync_bucket(bucket_name, found)
 
-    # pylint: disable-next=too-many-locals,too-many-branches,too-many-statements
     def _sync_bucket(self, bucket_name: str, found: dict) -> None:
         exists = self.bucket_exists(bucket_name)
         if exists is None:
@@ -1383,44 +1384,36 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
         if not exists and not self.create_bucket(bucket_name):
             return
 
-        # Mirror nothing in a bucket whose listing on either side didn't finish. A
-        # partial source listing would make the unlisted keys look extraneous, and a
-        # partial destination listing would copy objects that are already there.
-        src_objects = self.list_objects(self.source_client, bucket_name, "source")
-        dest_objects = None
-        if src_objects is not None:
-            dest_objects = self.list_objects(
-                self.dest_client, bucket_name, "destination"
-            )
-        if src_objects is None or dest_objects is None:
+        # Deletes wait for two complete listings: a partial source listing would make
+        # the keys it didn't reach look extraneous.
+        source = Listing(self.source_client, bucket_name, "source")
+        destination = Listing(self.dest_client, bucket_name, "destination")
+        plan: dict = {"copies": 0, "size": 0, "deletes": []}
+        self._run_parallel_copy(
+            bucket_name, self._to_copy(bucket_name, source, destination, plan)
+        )
+        if not (source.complete and destination.complete):
             self.stats["errors"] += 1
             return
 
-        found["objects"] = len(src_objects)
-
-        # Calculate differences
-        to_copy, to_delete, total_copy_bytes = self._calculate_differences(
-            bucket_name, src_objects, dest_objects
-        )
+        found["objects"] = source.objects
+        to_delete = plan["deletes"]
         bucket_log.debug(
             event(
                 "Bucket compared",
                 bucket=bucket_name,
-                objects=len(src_objects),
-                destination_objects=len(dest_objects),
-                copies=len(to_copy),
+                objects=source.objects,
+                destination_objects=destination.objects,
+                copies=plan["copies"],
                 deletes=len(to_delete),
-                size=log_size(total_copy_bytes),
+                size=log_size(plan["size"]),
             )
         )
 
-        if not to_copy and not to_delete:
-            return
-
-        self._run_parallel_copy(bucket_name, to_copy)
-
-        if to_delete and self._deletes_held(bucket_name, to_delete, dest_objects):
-            to_delete = set()
+        if to_delete and self._deletes_held(
+            bucket_name, len(to_delete), destination.objects
+        ):
+            to_delete = []
 
         if to_delete:
             with self._workers() as executor:
@@ -1432,17 +1425,17 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
                     else:
                         self.stats["errors"] += 1
 
-    def _deletes_held(self, bucket: str, to_delete, dest_objects) -> bool:
+    def _deletes_held(self, bucket: str, deletes: int, objects: int) -> bool:
         """Whether a bucket's deletes go over its delete limit, which holds them all back."""
         limit = self.max_delete_percent_by_bucket.get(bucket, self.max_delete_percent)
-        if limit is None or len(to_delete) * 100 <= limit * len(dest_objects):
+        if limit is None or deletes * 100 <= limit * objects:
             return False
         bucket_log.error(
             event(
                 "Deletes held back",
                 bucket=bucket,
-                deletes=len(to_delete),
-                objects=len(dest_objects),
+                deletes=deletes,
+                objects=objects,
                 limit=f"{limit}%",
                 error="over the delete limit",
                 hint="if they should go, run once with --max-delete-percent 100",
@@ -1484,76 +1477,76 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
 
     def _verify_bucket(self, bucket: str, check_metadata: bool, listed: dict) -> None:
         exists = self.bucket_exists(bucket)
-        src = (
-            None
-            if exists is None
-            else self.list_objects(self.source_client, bucket, "source")
-        )
-        dest: Optional[Dict[str, Tuple[int, str]]] = {}
-        if src is not None and exists:
-            dest = self.list_objects(self.dest_client, bucket, "destination")
-        if src is None or dest is None:
+        if exists is None:
             self.stats["errors"] += 1
             return
-
-        listed["objects"] = len(src)
         if not exists:
             verify_log.error(event("Bucket missing", bucket=bucket, side="destination"))
             self.differences["missing_buckets"] += 1
 
-        common = [key for key in src if key in dest]
-        found = {
-            "missing": [(key, {}) for key in src if key not in dest],
-            "extra": [(key, {}) for key in dest if key not in src],
-            "size": [
-                (key, {"source": src[key][0], "destination": dest[key][0]})
-                for key in common
-                if src[key][0] != dest[key][0]
-            ],
-            "etag": [
-                (key, {"source": src[key][1], "destination": dest[key][1]})
-                for key in common
-                if self.compare == "etag"
-                and src[key][0] == dest[key][0]
-                and src[key][1] != dest[key][1]
-            ],
-            "metadata": (
-                self._metadata_differences(bucket, common) if check_metadata else []
-            ),
-        }
-        self._report_found(bucket, found, check_metadata)
-        self.stats["objects_checked"] += len(src)
+        source = Listing(self.source_client, bucket, "source")
+        destination = Listing(self.dest_client, bucket, "destination")
+        found = dict.fromkeys(("missing", "extra", "size", "etag", "metadata"), 0)
+        report = partial(self._report_difference, bucket, found)
+        common = self._compared(source, destination if exists else (), report)
+        if check_metadata:
+            self._check_metadata(bucket, common, report)
+        else:
+            deque(common, maxlen=0)
 
-    def _report_found(self, bucket: str, found: dict, check_metadata: bool) -> None:
-        """Count and log each kind of difference in one bucket: the first five of each
-        as warnings, the rest at debug, then the bucket's counts as an error."""
-        for kind, items in found.items():
-            self.differences[kind] += len(items)
-            for index, (key, seen) in enumerate(sorted(items, key=lambda i: i[0])):
-                verify_log.log(
-                    logging.WARNING if index < 5 else logging.DEBUG,
-                    object_differs(bucket, key, kind, seen),
+        if source.complete and (destination.complete or not exists):
+            listed["objects"] = source.objects
+            self.stats["objects_checked"] += source.objects
+        else:
+            self.stats["errors"] += 1
+        if any(found.values()):
+            verify_log.error(
+                event(
+                    "Bucket differs",
+                    bucket=bucket,
+                    missing=found["missing"],
+                    extra=found["extra"],
+                    size_differs=found["size"],
+                    etag_differs=found["etag"] if self.compare == "etag" else None,
+                    metadata_differs=found["metadata"] if check_metadata else None,
                 )
-        if not any(found.values()):
-            return
-        counts = {kind: len(items) for kind, items in found.items()}
-        verify_log.error(
-            event(
-                "Bucket differs",
-                bucket=bucket,
-                missing=counts["missing"],
-                extra=counts["extra"],
-                size_differs=counts["size"],
-                etag_differs=counts["etag"] if self.compare == "etag" else None,
-                metadata_differs=counts["metadata"] if check_metadata else None,
             )
-        )
 
-    def _metadata_differences(
-        self, bucket: str, keys: List[str]
-    ) -> List[Tuple[str, dict]]:
-        """HEAD each key on both sides, returning the keys whose metadata differs and
-        the headers that differ."""
+    def _compared(self, source, destination, report) -> Iterator[str]:
+        """Report each difference walking both listings finds, yielding every key both
+        sides have, for a metadata check. A listing that fails, which has said so, ends
+        the walk."""
+        try:
+            for key, src, dest in merged(source, destination):
+                if dest is None:
+                    report(key, "missing", {})
+                    continue
+                if src is None:
+                    report(key, "extra", {})
+                    continue
+                if src[0] != dest[0]:
+                    report(key, "size", {"source": src[0], "destination": dest[0]})
+                elif self.compare == "etag" and src[1] != dest[1]:
+                    report(key, "etag", {"source": src[1], "destination": dest[1]})
+                yield key
+        except ListingFailed:
+            pass
+
+    def _report_difference(
+        self, bucket: str, found: dict, key: str, kind: str, seen: dict
+    ) -> None:
+        """Count and log one difference: the first five of each kind in a bucket as
+        warnings, the rest at debug."""
+        verify_log.log(
+            logging.WARNING if found[kind] < 5 else logging.DEBUG,
+            object_differs(bucket, key, kind, seen),
+        )
+        found[kind] += 1
+        self.differences[kind] += 1
+
+    def _check_metadata(self, bucket: str, keys: Iterable[str], report) -> None:
+        """HEAD each key on both sides as it comes, reporting the keys whose metadata
+        differs with the headers that differ."""
 
         def compare(key: str) -> Optional[Tuple[str, dict]]:
             try:
@@ -1578,9 +1571,11 @@ class S3Mirror:  # pylint: disable=too-many-instance-attributes
             differ = metadata_differences(metadata_of(src), metadata_of(dest))
             return (key, {"headers": differ}) if differ else None
 
-        verify_log.debug(event("Comparing metadata", bucket=bucket, objects=len(keys)))
+        verify_log.debug(event("Comparing metadata", bucket=bucket))
         with self._workers() as executor:
-            return [line for line in self._each_result(executor, compare, keys) if line]
+            for line in self._each_result(executor, compare, keys):
+                if line:
+                    report(line[0], "metadata", line[1])
 
     def verify_matched(self) -> bool:
         """Whether the verify found no difference and no error."""

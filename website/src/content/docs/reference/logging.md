@@ -89,7 +89,7 @@ error line saying what comes first.
 | Error | `Log file unusable` | The `path` given to `--log-file` and the `error` opening it |
 | Error | `Connection failed` | The `side`, its `status_code` if it answered, and the `error` |
 | Error | `Bucket not found`, `Bucket check failed` | A named bucket the source doesn't have, or a `HeadBucket` that answered neither yes nor a clean 404 |
-| Error | `Listing buckets failed`, `Listing failed` | A bucket list, or one bucket's object listing on one `side`, that didn't finish |
+| Error | `Listing buckets failed`, `Listing failed` | A bucket list, or one bucket's object listing on one `side`, that didn't finish or came back out of key order |
 | Error | `Bucket create failed` | |
 | Error | `Copy failed`, `Delete failed` | The object's `key` and the `error`. A failed copy has a `hint` when the store's ETags may not be MD5s |
 | Error | `Deletes held back` | The `deletes` over the `limit`, out of the `objects` at the destination, and the `error` |
@@ -114,21 +114,24 @@ object changed size, one changed its content at the same size, one is new, and o
 the destination.
 
 ```text title="Output"
-2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=148.8KiB
-2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=4 pages=1 size=101.0KiB
 2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=config/settings.json reason=size source_bytes=2382 destination_bytes=2152
 2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-02.csv reason=etag source=e66daf0b96671e95baf84b8a0f32714d destination=4497267c46814fe5220acc0e61391ff8
 2026-12-21T20:06:55Z DEBUG copy       To copy | bucket=app-data key=exports/2026-11-03.csv reason=new size=48.7KiB
+2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=source objects=4 pages=1 size=148.8KiB
 2026-12-21T20:06:55Z DEBUG delete     To delete | bucket=app-data key=exports/old-report.csv
-2026-12-21T20:06:55Z DEBUG bucket     Bucket compared | bucket=app-data objects=4 destination_objects=4 copies=3 deletes=1 size=100.8KiB
-2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-02.csv size=49.8KiB
-2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-03.csv size=48.7KiB
+2026-12-21T20:06:55Z DEBUG bucket     Listed | bucket=app-data side=destination objects=4 pages=1 size=101.0KiB
 2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=config/settings.json size=2.3KiB
+2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-03.csv size=48.7KiB
+2026-12-21T20:06:55Z DEBUG copy       Copied | bucket=app-data key=exports/2026-11-02.csv size=49.8KiB
+2026-12-21T20:06:55Z DEBUG bucket     Bucket compared | bucket=app-data objects=4 destination_objects=4 copies=3 deletes=1 size=100.8KiB
 2026-12-21T20:06:55Z DEBUG delete     Deleted | bucket=app-data key=exports/old-report.csv
 2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=success bucket=app-data objects=4 copied=3 deleted=1 size=100.8KiB duration=0s
 ```
 
-A size difference gives both sizes in bytes, since two sizes a few bytes apart look the same in KiB.
+The decisions come as s3mirror walks both listings together, and each copy starts as soon as it's
+found, so `Listed` comes when a side's last page has been read, and `Bucket compared` once both
+listings and every copy have finished, just before the deletes. A size difference gives both sizes
+in bytes, since two sizes a few bytes apart look the same in KiB.
 
 ## JSON
 

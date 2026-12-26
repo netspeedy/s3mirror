@@ -147,3 +147,21 @@ def test_a_failed_listing_makes_the_verdict_incomplete(source, config, run, faul
     assert code == 1, output
     assert logged(output, "Listing failed", bucket="backups", side="destination")
     assert logged(output, "Run finished", result="failed", buckets="1", failed="1")
+
+
+def test_verify_logs_the_first_five_of_each_difference_as_warnings(
+    source, destination, config, run_streams, faults
+):
+    """Differences are reported as both listings are walked, a page at a time."""
+    source.put("backups", {f"day{n}.tar": b"x" for n in range(7)})
+    destination.put("backups", {"stray.tar": b"x"})
+    faults.page_size("SOURCE", 2)
+
+    code, out, err = run_streams(config, "--verify", "--debug")
+
+    assert code == 1, out + err
+    warned = logged(err, "Object differs", difference="missing", level="WARN")
+    debug = logged(out, "Object differs", difference="missing", level="DEBUG")
+    assert [line["key"] for line in warned] == [f"day{n}.tar" for n in range(5)]
+    assert [line["key"] for line in debug] == ["day5.tar", "day6.tar"]
+    assert logged(err, "Bucket differs", missing="7", extra="1")

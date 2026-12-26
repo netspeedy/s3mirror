@@ -29,9 +29,11 @@ explains.
 
 ## When it happens
 
-Within each bucket, the deletions run after the copies, once every copy has finished. They run even
-if some copies failed, or couldn't be verified against the source. They use the same number of
-workers as the copies, `max_workers`. `--verify` and `--verify-metadata` never delete anything.
+Within each bucket, the deletions run after the copies, once both listings are complete and every
+copy has finished. Until then s3mirror holds the keys to delete in memory, which is the one part of
+a run whose memory grows with what it finds. The deletions run even if some copies failed, or
+couldn't be verified against the source. They use the same number of workers as the copies,
+`max_workers`. `--verify` and `--verify-metadata` never delete anything.
 
 At the normal log level a run only reports how many objects each bucket deleted:
 
@@ -100,12 +102,24 @@ expire noncurrent versions so they don't pile up.
 
 ## When a listing fails
 
-If listing a bucket's objects fails on either side, s3mirror skips that bucket: nothing in it is
-copied and nothing is deleted. That holds whether the listing fails on its first page or partway
-through a large bucket, and whether the cause is an S3 error, such as a credential without
-`s3:ListBucket` on that bucket, or a timeout or dropped connection that outlasted botocore's
-retries. A partial listing is never used, because the keys it didn't reach would look as if the
-source no longer had them.
+If listing a bucket's objects fails on either side, s3mirror stops comparing that bucket and
+deletes nothing in it. That holds whether the listing fails on its first page or partway through a
+large bucket, and whether the cause is an S3 error, such as a credential without `s3:ListBucket` on
+that bucket, or a timeout or dropped connection that outlasted botocore's retries. A partial listing
+is never used for deletion, because the keys it didn't reach would look as if the source no longer
+had them.
+
+Copies start while the listings are still being read, so the objects s3mirror had already found to
+copy before the failure are copied, which the next run would do anyway. Nothing past the point where
+the listing failed is touched.
+
+A listing whose keys don't come back in UTF-8 binary order, the order S3 specifies, fails the same
+way. s3mirror walks both sides' listings together in that order, and can't tell what's missing from
+one that isn't. The line names the key that came out of order and the one before it:
+
+```text title="Output"
+2026-12-21T20:06:55Z ERROR bucket     Listing failed | bucket=app-data side=destination listed=2 error="keys out of order" key=exports/2026-11-01.csv after=exports/2026-11-02.csv
+```
 
 The skipped bucket counts as an error, so the run carries on with the other buckets, then finishes
 as failed and exits 1. This is what it looks like when the source credential can't list one bucket:
@@ -115,7 +129,7 @@ as failed and exits 1. This is what it looks like when the source credential can
 2026-12-21T20:06:55Z INFO  bucket     Bucket finished | result=failed bucket=app-data copied=0 deleted=0 size=0B errors=1 duration=0s
 ```
 
-`listed` is how many objects the failed listing got through before it stopped. A bucket that
+`listed` is how many objects that side's listing got through before it stopped. A bucket that
 keeps failing is skipped on every run until the credential can list it, so grant `s3:ListBucket` on
 it, or add it to `exclude_buckets` if it shouldn't be mirrored.
 
